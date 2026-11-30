@@ -91,7 +91,7 @@ final class MoveModel: ObservableObject {
         if store.meetings.contains(where: { $0.id != meeting.id && clashes(DateInterval(start: $0.start, end: $0.end)) }) {
             out.append("You")
         }
-        for g in guests where blocks(g)?.contains(where: clashes) == true { out.append(g.firstName) }
+        for g in guests where blocks(g)?.contains(where: clashes) == true { out.append(g.shortName) }
         return out
     }
 
@@ -229,10 +229,10 @@ struct MoveHero: View {
 
     private var freeText: String {
         let n = move.guests.count
-        let base = n == 0 ? "You’re free then" : n == 1 ? "\(move.guests[0].firstName)’s free then" : "Everyone’s free"
+        let base = n == 0 ? "You’re free then" : n == 1 ? "\(move.guests[0].shortName)’s free then" : "Everyone’s free"
         guard move.dropped else { return base }
         if !move.isOwn { return base + " · asks \(move.organizer?.firstName ?? "the organiser")" }
-        return n == 0 ? base : base + " · emails \(n == 1 ? move.guests[0].firstName : "\(n) guests")"
+        return n == 0 ? base : base + " · emails \(n == 1 ? move.guests[0].shortName : "\(n) guests")"
     }
 }
 
@@ -266,7 +266,7 @@ struct MoveLanes: View {
                                 .offset(x: x(s))
                         }
                     }
-                    Text(move.blocks(p) == nil && move.busy != nil ? "\(p.firstName) · not shared" : p.firstName)
+                    Text(move.blocks(p) == nil && move.busy != nil ? "\(p.shortName) · not shared" : p.shortName)
                         .font(.system(size: 8.5, weight: .semibold))
                         .foregroundStyle(Color.tertiary)
                         .lineLimit(1)

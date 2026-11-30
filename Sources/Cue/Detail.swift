@@ -229,6 +229,28 @@ struct PeopleList: View {
     }
 }
 
+/// Initials in a circle, or a two-person glyph for a group.
+struct Avatar: View {
+    let person: Person
+    let size: CGFloat
+    var text: CGFloat
+    var weight: Font.Weight = .bold
+    let color: NSColor
+
+    var body: some View {
+        Group {
+            if person.isGroup {
+                Image(systemName: "person.2.fill").font(.system(size: text, weight: weight))
+            } else {
+                Text(Fmt.initials(person.display).prefix(person.isSelf ? 1 : 2)).font(.system(size: text, weight: weight))
+            }
+        }
+        .foregroundStyle(.white)
+        .frame(width: size, height: size)
+        .background(Circle().fill(Color(nsColor: color)))
+    }
+}
+
 struct PersonRow: View {
     let person: Person
     let color: NSColor
@@ -238,13 +260,13 @@ struct PersonRow: View {
     var body: some View {
         HStack(spacing: 10) {
             ZStack(alignment: .bottomTrailing) {
-                Text(Fmt.initials(person.display).prefix(person.isSelf ? 1 : 2))
-                    .font(.system(size: 9, weight: .bold)).foregroundStyle(.white)
-                    .frame(width: 22, height: 22)
-                    .background(Circle().fill(Color(nsColor: color)))
-                Circle().fill(statusColor).frame(width: 9, height: 9)
-                    .overlay(Circle().strokeBorder(Color(nsColor: .windowBackgroundColor), lineWidth: 1.5))
-                    .offset(x: 2, y: 2)
+                Avatar(person: person, size: 22, text: 9, color: color)
+                // A group has no reply of its own; its members answer one by one.
+                if !person.isGroup {
+                    Circle().fill(statusColor).frame(width: 9, height: 9)
+                        .overlay(Circle().strokeBorder(Color(nsColor: .windowBackgroundColor), lineWidth: 1.5))
+                        .offset(x: 2, y: 2)
+                }
             }
             Text(person.isSelf ? "You" : person.display).font(.system(size: 13)).lineLimit(1)
             Spacer()
@@ -264,6 +286,7 @@ struct PersonRow: View {
 
     private var role: String {
         if person.organizer { return "Organiser" }
+        if person.isGroup { return "Group" }
         switch person.status {
         case "accepted": return "Going"
         case "tentative": return "Maybe"
@@ -554,8 +577,8 @@ struct PermissionView: View {
             item(granted: google.canWrite, icon: "pencil", "Read and change your calendar",
                  "Add, edit and move events, and reply to invites.")
                 .padding(.top, 12)
-            item(granted: google.canSeeCoworkers, icon: "person.2", "See your coworkers",
-                 "Find anyone at your company by name when you invite or move a meeting.")
+            item(granted: google.canSeeCoworkers && google.canSeeGroups, icon: "person.2", "See your coworkers and groups",
+                 "Find anyone at your company by name, and show mailing lists on an invite as groups.")
                 .padding(.top, 12)
             HStack(spacing: 8) {
                 Button("Continue with Google") {

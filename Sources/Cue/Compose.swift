@@ -188,7 +188,7 @@ final class ComposeModel: ObservableObject {
 
     var title: String {
         if !parsed.title.isEmpty { return parsed.title }
-        return people.isEmpty ? "" : "Meeting with \(Fmt.people(people.map(\.display)))"
+        return people.isEmpty ? "" : "Meeting with \(Fmt.people(people))"
     }
 
     var minutes: Int { max(5, minutesOverride ?? parsed.minutes ?? 30) }
@@ -408,7 +408,7 @@ struct ComposeView: View {
     private var footnote: String {
         if let e = c.error { return e }
         if c.people.isEmpty { return "Only on your calendar" }
-        return "Invites \(Fmt.people(c.people.map(\.display))) by email"
+        return "Invites \(Fmt.people(c.people)) by email"
     }
 
     private func dayName(_ d: Date) -> String {

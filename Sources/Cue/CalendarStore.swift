@@ -28,7 +28,9 @@ final class CalendarStore: ObservableObject {
     var canCreate: Bool { demo || (source == .google && google.isSignedIn) }
     var canSeeCoworkers: Bool { demo || (source == .google && google.canSeeCoworkers) }
     /// A sign-in from before Cue asked for everything up front.
-    var missingAccess: Bool { !demo && source == .google && google.isSignedIn && !(google.canWrite && google.canSeeCoworkers) }
+    var missingAccess: Bool {
+        !demo && source == .google && google.isSignedIn && !(google.canWrite && google.canSeeCoworkers && google.canSeeGroups)
+    }
     var writableCalendars: [GCalendar] { googleCalendars.filter(\.writable) }
     var primaryCalendarID: String { googleCalendars.first { $0.primary == true }?.id ?? google.email ?? "primary" }
 
@@ -38,6 +40,10 @@ final class CalendarStore: ObservableObject {
     private var recent: [Person] = [] { didSet { mergeContacts() } }
     private var coworkers: [Person] = [] { didSet { mergeContacts() } }
     private var contactsFetched = Date.distantPast
+    private var directoryPending = false
+    /// Guests at your company already checked: true for a mailing list. Kept for the session.
+    private var groups: [String: Bool] = [:]
+    private var askingAboutGroups = Set<String>()
     private var freeBusyCache: [String: (at: Date, value: FreeBusy)] = [:]
 
     init() {
@@ -160,6 +166,7 @@ final class CalendarStore: ObservableObject {
         googleCalendars = []
         recent = []
         coworkers = []
+        groups = [:]
         access = .needsGoogle
         objectWillChange.send()
     }
@@ -206,12 +213,14 @@ final class CalendarStore: ObservableObject {
                     }
                 }
                 next.sort { ($0.start, $0.end) < ($1.start, $1.end) }
+                next = next.map(markGroups)
                 lastFetch = Date()
                 loadedDay = from
                 if calendars != googleCalendars { googleCalendars = calendars }
                 if next != meetings { meetings = next }
                 if access != .granted { access = .granted }
                 if Date().timeIntervalSince(contactsFetched) > 12 * 3600 { fetchContacts(token: token) }
+                if !directoryPending { resolveGroups() }
                 if googleState != .idle { googleState = .idle }
             } catch GoogleError.expired {
                 googleState = .expired
@@ -357,10 +366,53 @@ final class CalendarStore: ObservableObject {
             recent = counts.values.sorted { $0.1 > $1.1 }.map(\.0)
         }
         guard google.canSeeCoworkers else { return }
+        directoryPending = true
         Task {
             // Off when the People API isn't enabled for the OAuth client; recent people still work.
             if let all = try? await GoogleCalendarAPI.directory(token: token) { coworkers = all }
+            directoryPending = false
+            resolveGroups()
         }
+    }
+
+    // MARK: Groups
+
+    /// Google lists a mailing list on an invite like any other guest. Anyone in the directory is a
+    /// person; anyone else at your company gets looked up in Cloud Identity, once a session.
+    private func resolveGroups() {
+        guard let at = google.email?.lastIndex(of: "@") else { return }
+        let domain = google.email![at...].lowercased()
+        let directory = Set(coworkers.map { $0.email.lowercased() })
+        let unknown = Set(meetings.flatMap(\.people).filter { !$0.isSelf && !$0.resource }.map { $0.email.lowercased() })
+            .filter { groups[$0] == nil && !askingAboutGroups.contains($0) && $0.hasSuffix(domain) && !directory.contains($0) }
+        guard !unknown.isEmpty, google.canSeeGroups || !directory.isEmpty else { return }
+        askingAboutGroups.formUnion(unknown)
+        let canAsk = google.canSeeGroups
+        Task {
+            let token = canAsk ? try? await google.validToken() : nil
+            let answers = await withTaskGroup(of: (String, Bool?).self) { group in
+                for email in unknown {
+                    group.addTask { (email, token == nil ? nil : await GoogleCalendarAPI.isGroup(email, token: token!)) }
+                }
+                var out: [String: Bool?] = [:]
+                for await (email, answer) in group { out[email] = answer }
+                return out
+            }
+            for (email, answer) in answers {
+                // When Google won't say, someone at your company who isn't in the directory is a list
+                // far more often than not.
+                groups[email] = answer ?? !directory.isEmpty
+            }
+            askingAboutGroups.subtract(unknown)
+            let marked = meetings.map(markGroups)
+            if marked != meetings { meetings = marked }
+        }
+    }
+
+    private func markGroups(_ m: Meeting) -> Meeting {
+        var m = m
+        for i in m.people.indices where groups[m.people[i].email.lowercased()] == true { m.people[i].isGroup = true }
+        return m
     }
 
     private func mergeContacts() {
@@ -399,7 +451,7 @@ final class CalendarStore: ObservableObject {
         let zoom = MeetingLink(url: URL(string: "https://zoom.us/j/84329156720?pwd=dGVzdA")!, service: "Zoom").reading(["Passcode: 482913"])
         let team = ["Rahul Kumar", "Priya Shah", "Aman Mehta", "Neha Joshi", "Vikram Tiwari", "Sara Lee"]
         func m(_ t: String, _ d: Int, _ sh: Int, _ sm: Int, _ eh: Int, _ em: Int, _ c: NSColor, _ cal: String, _ l: MeetingLink?, _ p: [String] = []) -> Meeting {
-            var x = Meeting(id: t, title: t, start: at(d, sh, sm), end: at(d, eh, em), color: c, calendarName: cal, link: l, attendees: p)
+            var x = Meeting(id: t, title: t, start: at(d, sh, sm), end: at(d, eh, em), color: c, calendarName: cal, link: l)
             x.calendarID = "demo"
             x.people = p.enumerated().map { i, n in
                 Person(email: n.lowercased().replacingOccurrences(of: " ", with: ".") + "@browserstack.com", name: n,

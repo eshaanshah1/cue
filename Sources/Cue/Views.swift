@@ -527,12 +527,8 @@ struct PeekView: View {
             if let who {
                 HStack(spacing: 8) {
                     HStack(spacing: 3) {
-                        ForEach(Array(avatars.enumerated()), id: \.offset) { i, a in
-                            Text(a.initials)
-                                .font(.system(size: 8, weight: .bold))
-                                .foregroundStyle(.white)
-                                .frame(width: 20, height: 20)
-                                .background(Circle().fill(Color(nsColor: a.isSelf ? .systemBlue : Self.colors[i % Self.colors.count])))
+                        ForEach(Array(avatars.enumerated()), id: \.offset) { i, p in
+                            Avatar(person: p, size: 20, text: 8, color: p.isSelf ? .systemBlue : Self.colors[i % Self.colors.count])
                         }
                     }
                     Text(who).lineLimit(1)
@@ -583,27 +579,21 @@ struct PeekView: View {
         return h == 0 ? "\(mins) min" : r == 0 ? "\(h) hr" : "\(h) hr \(r) min"
     }
 
-    /// Google gives people with roles; macOS Calendar only names.
-    private var others: [String] {
-        let guests = meeting.people.filter { !$0.resource && !$0.isSelf }.sorted { $0.organizer && !$1.organizer }
-        return meeting.people.isEmpty ? meeting.attendees : guests.map(\.display)
-    }
+    private var others: [Person] { meeting.guests }
 
     private var withYou: Bool { meeting.people.contains(where: \.isSelf) }
 
     private var who: String? {
         switch others.count {
         case 0: return nil
-        case 1: return withYou ? "\(others[0]) and you" : others[0]
+        case 1: return withYou ? "\(others[0].display) and you" : others[0].display
         default: return Fmt.people(others)
         }
     }
 
-    private var avatars: [(initials: String, isSelf: Bool)] {
-        var out = others.prefix(4).map { (Fmt.initials($0), false) }
-        if others.count == 1, withYou, let me = meeting.people.first(where: \.isSelf) {
-            out.append((String(Fmt.initials(me.display).prefix(1)), true))
-        }
+    private var avatars: [Person] {
+        var out = Array(others.prefix(4))
+        if others.count == 1, withYou, let me = meeting.people.first(where: \.isSelf) { out.append(me) }
         return out
     }
 }
@@ -788,7 +778,7 @@ struct OverlayView: View {
                     }
                     .padding(.top, 18)
                 }
-                if !meeting.attendees.isEmpty { people.padding(.top, 26) }
+                if !meeting.guests.isEmpty { people.padding(.top, 26) }
                 actions.padding(.top, 40)
             }
             VStack {
@@ -854,15 +844,11 @@ struct OverlayView: View {
     private var people: some View {
         HStack(spacing: 12) {
             HStack(spacing: 5) {
-                ForEach(Array(meeting.attendees.prefix(5).enumerated()), id: \.offset) { i, name in
-                    Text(Fmt.initials(name))
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 30, height: 30)
-                        .background(Circle().fill(Color(nsColor: Self.avatarColors[i % Self.avatarColors.count])))
+                ForEach(Array(meeting.guests.prefix(5).enumerated()), id: \.offset) { i, p in
+                    Avatar(person: p, size: 30, text: 11, weight: .semibold, color: Self.avatarColors[i % Self.avatarColors.count])
                 }
             }
-            Text(Fmt.people(meeting.attendees))
+            Text(Fmt.people(meeting.guests))
                 .font(.system(size: 14))
                 .foregroundStyle(.secondary)
         }

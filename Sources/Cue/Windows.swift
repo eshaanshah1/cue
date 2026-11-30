@@ -67,9 +67,10 @@ final class PopoverController {
     func show() {
         guard panel == nil else { return }
         model.store.refreshIfStale()
-        // Sign-ins from before Cue asked for everything up front get asked once.
-        if model.store.missingAccess, model.route == .main, !UserDefaults.standard.bool(forKey: "askedForAccess") {
-            UserDefaults.standard.set(true, forKey: "askedForAccess")
+        // Sign-ins from before Cue asked for everything up front get asked once. The key changes
+        // whenever Cue asks for something new, so everyone gets asked about that once too.
+        if model.store.missingAccess, model.route == .main, !UserDefaults.standard.bool(forKey: "askedForAccess.groups") {
+            UserDefaults.standard.set(true, forKey: "askedForAccess.groups")
             model.route = .permission
         }
         let panel = FloatingPanel(level: .popUpMenu)
