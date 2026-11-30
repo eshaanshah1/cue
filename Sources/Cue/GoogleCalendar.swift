@@ -176,17 +176,20 @@ enum GoogleCalendarAPI {
     }
 
     /// Whether an address is a Google Group. Needs cloud-identity.groups.readonly and the Cloud Identity
-    /// API on the OAuth client's project. Nil when Google won't say: the API is off, or the group is hidden from you.
+    /// API on the OAuth client's project. Nil when Google won't say, usually because the API is off.
     static func isGroup(_ email: String, token: String) async -> Bool? {
         var c = URLComponents(string: "https://cloudidentity.googleapis.com/v1/groups:lookup")!
         c.queryItems = [.init(name: "groupKey.id", value: email)]
-        do {
-            _ = try await send("GET", c.url!, token: token)
-            return true
-        } catch GoogleError.http(404) {
-            return false
-        } catch {
-            return nil
+        var req = URLRequest(url: c.url!)
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        guard let (data, response) = try? await Net.session.data(for: req) else { return nil }
+        switch (response as? HTTPURLResponse)?.statusCode {
+        case 200: return true
+        case 404: return false
+        // A person, or a group hidden from you: Google answers both with Error(2028), "Permission
+        // denied for resource … (or it may not exist)". A disabled API or missing scope is a different 403.
+        case 403 where String(decoding: data, as: UTF8.self).contains("Error(2028)"): return false
+        default: return nil
         }
     }
 

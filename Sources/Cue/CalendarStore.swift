@@ -44,6 +44,9 @@ final class CalendarStore: ObservableObject {
     /// Guests at your company already checked: true for a mailing list. Kept for the session.
     private var groups: [String: Bool] = [:]
     private var askingAboutGroups = Set<String>()
+    /// Last time Google wouldn't say and there was no directory to fall back on. Cue asks again
+    /// ten minutes later, so turning the APIs on takes effect without a restart.
+    private var groupsUnanswered = Date.distantPast
     private var freeBusyCache: [String: (at: Date, value: FreeBusy)] = [:]
 
     init() {
@@ -369,7 +372,12 @@ final class CalendarStore: ObservableObject {
         directoryPending = true
         Task {
             // Off when the People API isn't enabled for the OAuth client; recent people still work.
-            if let all = try? await GoogleCalendarAPI.directory(token: token) { coworkers = all }
+            if let all = try? await GoogleCalendarAPI.directory(token: token) {
+                coworkers = all
+            } else {
+                // Usually the People API being off. Try again in ten minutes rather than twelve hours.
+                contactsFetched = Date().addingTimeInterval(-12 * 3600 + 600)
+            }
             directoryPending = false
             resolveGroups()
         }
@@ -379,13 +387,15 @@ final class CalendarStore: ObservableObject {
 
     /// Google lists a mailing list on an invite like any other guest. Anyone in the directory is a
     /// person; anyone else at your company gets looked up in Cloud Identity, once a session.
+    /// Both APIs have to be enabled on the OAuth client's project, or Google answers 403.
     private func resolveGroups() {
         guard let at = google.email?.lastIndex(of: "@") else { return }
         let domain = google.email![at...].lowercased()
         let directory = Set(coworkers.map { $0.email.lowercased() })
         let unknown = Set(meetings.flatMap(\.people).filter { !$0.isSelf && !$0.resource }.map { $0.email.lowercased() })
             .filter { groups[$0] == nil && !askingAboutGroups.contains($0) && $0.hasSuffix(domain) && !directory.contains($0) }
-        guard !unknown.isEmpty, google.canSeeGroups || !directory.isEmpty else { return }
+        guard !unknown.isEmpty, google.canSeeGroups || !directory.isEmpty,
+              Date().timeIntervalSince(groupsUnanswered) > 600 else { return }
         askingAboutGroups.formUnion(unknown)
         let canAsk = google.canSeeGroups
         Task {
@@ -399,9 +409,13 @@ final class CalendarStore: ObservableObject {
                 return out
             }
             for (email, answer) in answers {
-                // When Google won't say, someone at your company who isn't in the directory is a list
-                // far more often than not.
-                groups[email] = answer ?? !directory.isEmpty
+                // When Google won't say (the API is off), someone at your company who isn't in the
+                // directory is a list far more often than not. With no directory either, ask again later.
+                if let known = answer ?? (directory.isEmpty ? nil : true) {
+                    groups[email] = known
+                } else {
+                    groupsUnanswered = Date()
+                }
             }
             askingAboutGroups.subtract(unknown)
             let marked = meetings.map(markGroups)
