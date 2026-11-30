@@ -295,8 +295,17 @@ enum Fmt {
         return base.split(separator: " ").prefix(2).compactMap { $0.first }.map { String($0).uppercased() }.joined()
     }
 
-    static func people(_ names: [String]) -> String {
-        let first = names.map(firstName)
+    /// "design-team@…" → "Design team", for a group Google gave no name.
+    static func groupName(_ email: String) -> String {
+        let local = email.split(separator: "@").first.map(String.init) ?? email
+        let words = local.replacingOccurrences(of: "[._-]+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+        return words.prefix(1).uppercased() + words.dropFirst()
+    }
+
+    static func people(_ people: [Person]) -> String { list(people.map(\.shortName)) }
+    static func people(_ names: [String]) -> String { list(names.map(firstName)) }
+
+    private static func list(_ first: [String]) -> String {
         switch first.count {
         case 0: return ""
         case 1: return first[0]

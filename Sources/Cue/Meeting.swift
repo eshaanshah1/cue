@@ -133,9 +133,14 @@ struct Person: Equatable, Hashable {
     var resource = false
     /// The note left with a reply. Cue uses it to propose a new time.
     var comment: String? = nil
+    /// A mailing list invited as one guest. Google doesn't say which attendees are groups,
+    /// so Cue asks Cloud Identity and fills this in after the events load.
+    var isGroup = false
 
-    var display: String { name ?? email }
+    var display: String { name ?? (isGroup ? Fmt.groupName(email) : email) }
     var firstName: String { Fmt.firstName(display) }
+    /// How a guest reads in a short list: a first name, or a group's whole name.
+    var shortName: String { isGroup ? display : firstName }
 }
 
 struct Meeting: Identifiable, Equatable {
@@ -146,13 +151,14 @@ struct Meeting: Identifiable, Equatable {
     let color: NSColor
     let calendarName: String
     let link: MeetingLink?
-    let attendees: [String]
     /// Google Calendar's page for the event, when it came from Google.
     var webURL: URL? = nil
     /// Booked room or physical location, shown next to the call link.
     var room: String? = nil
-    /// Google only: which calendar holds it, who's invited, and what you can change.
+    /// Google only: which calendar holds it and what you can change.
     var calendarID: String? = nil
+    /// Who's invited, as the calendar lists them. From Google this includes you and any rooms,
+    /// so writing it back keeps both; from macOS Calendar it's everyone else.
     var people: [Person] = []
     var notes: String? = nil
     var selfStatus: String? = nil
@@ -189,7 +195,7 @@ struct Meeting: Identifiable, Equatable {
 
     static func == (a: Meeting, b: Meeting) -> Bool {
         a.key == b.key && a.title == b.title && a.end == b.end && a.link == b.link
-            && a.attendees == b.attendees && a.calendarName == b.calendarName && a.room == b.room
+            && a.calendarName == b.calendarName && a.room == b.room
             && a.people == b.people && a.notes == b.notes && a.selfStatus == b.selfStatus
     }
 }
@@ -204,9 +210,29 @@ extension Meeting {
         calendarName = event.calendar?.title ?? ""
         link = LinkDetector.detect([event.url?.absoluteString, event.location, event.notes])?.reading([event.location, event.notes])
         room = Meeting.place(event.location)
-        attendees = (event.attendees ?? [])
-            .filter { !$0.isCurrentUser && $0.participantType == .person }
-            .map { $0.name ?? $0.url.absoluteString.replacingOccurrences(of: "mailto:", with: "") }
+        let organizer = event.organizer?.url
+        people = (event.attendees ?? [])
+            .filter { !$0.isCurrentUser && ($0.participantType == .person || $0.participantType == .group) }
+            .map { a in
+                let email = a.url.absoluteString.replacingOccurrences(of: "mailto:", with: "")
+                return Person(email: email, name: a.name, status: Self.status(a.participantStatus),
+                              organizer: a.url == organizer, optional: a.participantRole == .optional,
+                              isGroup: a.participantType == .group)
+            }
+    }
+
+    private static func status(_ s: EKParticipantStatus) -> String {
+        switch s {
+        case .accepted: return "accepted"
+        case .tentative: return "tentative"
+        case .declined: return "declined"
+        default: return "needsAction"
+        }
+    }
+
+    /// Everyone but you and the rooms, organiser first.
+    var guests: [Person] {
+        people.filter { !$0.isSelf && !$0.resource }.sorted { $0.organizer && !$1.organizer }
     }
 }
 

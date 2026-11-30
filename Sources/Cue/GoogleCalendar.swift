@@ -175,6 +175,21 @@ enum GoogleCalendarAPI {
         return out
     }
 
+    /// Whether an address is a Google Group. Needs cloud-identity.groups.readonly and the Cloud Identity
+    /// API on the OAuth client's project. Nil when Google won't say: the API is off, or the group is hidden from you.
+    static func isGroup(_ email: String, token: String) async -> Bool? {
+        var c = URLComponents(string: "https://cloudidentity.googleapis.com/v1/groups:lookup")!
+        c.queryItems = [.init(name: "groupKey.id", value: email)]
+        do {
+            _ = try await send("GET", c.url!, token: token)
+            return true
+        } catch GoogleError.http(404) {
+            return false
+        } catch {
+            return nil
+        }
+    }
+
     struct Draft {
         var title: String
         var start: Date
@@ -314,7 +329,6 @@ extension Meeting {
             color: calendar.color,
             calendarName: calendar.name,
             link: link,
-            attendees: people.filter { !$0.isSelf && !$0.resource }.map(\.display),
             webURL: e.htmlLink.flatMap(URL.init(string:)),
             room: rooms.isEmpty ? Meeting.place(e.location) : rooms.joined(separator: ", "),
             calendarID: calendar.id,
