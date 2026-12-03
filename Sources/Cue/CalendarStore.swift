@@ -483,6 +483,7 @@ final class CalendarStore: ObservableObject {
             m("Lunch", 0, 13, 0, 14, 0, .systemOrange, "Personal", nil),
             { var x = m("1:1 with Rahul", 0, 14, 30, 15, 0, .systemBlue, "Work", meet, ["Rahul Kumar"]); x.notes = "Agenda: Q4 goals, Private Cloud on-call rotation, and the MOBPC triage backlog."; return x }(),
             m("Private Cloud design review", 0, 16, 0, 17, 0, .systemBlue, "Work", meet, team),
+            { var x = m("Hiring debrief", 0, 17, 0, 17, 30, .systemBlue, "Work", nil, team); x.room = "Room 2A"; return x }(),
             m("Mobile platform standup", 1, 10, 30, 10, 45, .systemBlue, "Work", meet, team),
             m("Pulse dashboard demo", 1, 15, 0, 16, 0, .systemPurple, "AI Harness", meet, team),
         ]

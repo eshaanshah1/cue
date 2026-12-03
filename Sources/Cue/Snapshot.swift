@@ -34,8 +34,12 @@ enum Snapshot {
         save("popover", PopoverView(close: {}))
 
         // Menu bar states.
-        let bar = ["21:00", "07:00", "09:50", "10:24", "10:29:30", "10:37", "10:43"].map { t -> AppModel.BarState in at(t); return model.barState }
+        let bar = ["21:00", "07:00", "09:50", "10:24", "10:29:30", "10:37", "10:43", "16:56", "16:59:30"].map { t -> AppModel.BarState in at(t); return model.barState }
         save("menubar", BarStrip(states: bar))
+
+        // Back to back: the design review runs into the debrief at 17:00.
+        at("16:52")
+        save("popover-backtoback", PopoverView(close: {}))
 
         // Overlay 42 seconds before standup, sized like 80% of a 1600×970 screen.
         at("10:29:18")

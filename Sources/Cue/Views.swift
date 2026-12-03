@@ -189,6 +189,12 @@ struct PopoverView: View {
         if let move = model.move {
             MoveHero(move: move)
         } else if let m = model.hero {
+            if let l = model.liveBehindHero {
+                NowRow(meeting: l, now: model.now, open: { model.open(l) }, join: { act { model.join(l) } })
+                    .padding(.horizontal, 6)
+                    .padding(.top, -6)
+                    .padding(.bottom, 6)
+            }
             HeroView(meeting: m, now: model.now, join: { act { model.join(m) } }, open: { model.open(m) })
         } else {
             VStack(alignment: .leading, spacing: 3) {
@@ -490,6 +496,41 @@ struct MeetingRow: View {
             hover = $0
             peek(meeting, $0 ? frame : nil)
         }
+    }
+}
+
+/// The meeting you're in, kept above the hero once the hero has moved on to the next one.
+struct NowRow: View {
+    let meeting: Meeting
+    let now: Date
+    let open: () -> Void
+    let join: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        let left = Fmt.minutes(meeting.end.timeIntervalSince(now))
+        HStack(spacing: 8) {
+            Ring(fraction: meeting.end.timeIntervalSince(now) / meeting.end.timeIntervalSince(meeting.start), color: left <= 3 ? .cueOrange : .cueBlue, width: 2)
+                .frame(width: 12, height: 12)
+            Text("Now").fontWeight(.semibold).foregroundStyle(.secondary)
+            Text(meeting.title).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 4)
+            Text("\(left)m left").monospacedDigit().foregroundStyle(left <= 3 ? Color.cueOrange : .secondary)
+            if let link = meeting.link {
+                Button(action: join) {
+                    Image(systemName: "video").font(.system(size: 11)).foregroundStyle(hover ? link.kind.color : Color.tertiary)
+                }
+                .buttonStyle(.plain)
+                .help("Join on \(link.service)")
+            }
+        }
+        .font(.system(size: 12))
+        .padding(.horizontal, 10)
+        .frame(height: 26)
+        .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(hover ? 0.08 : 0.04)))
+        .contentShape(Rectangle())
+        .onTapGesture(perform: open)
+        .onHover { hover = $0 }
     }
 }
 

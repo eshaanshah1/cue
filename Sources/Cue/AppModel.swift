@@ -11,8 +11,14 @@ final class AppModel: ObservableObject {
         case later(Meeting)
         case soon(Meeting, minutes: Int)
         case join(Meeting)
-        case during(Meeting, minutesLeft: Int, elapsed: Double)
+        /// `next` is set in the last few minutes when another meeting follows straight on.
+        case during(Meeting, minutesLeft: Int, elapsed: Double, next: Meeting?)
     }
+
+    /// How close the next meeting must start to this one's end to count as back to back.
+    static let backToBackGap: TimeInterval = 5 * 60
+    /// In a meeting's last few minutes, the pill names the one that follows.
+    static let headsUpMinutes = 5
 
     @Published private(set) var now = Clock.now()
     /// The meeting the overlay or card is about.
@@ -158,9 +164,15 @@ final class AppModel: ObservableObject {
         }) {
             return .join(m)
         }
-        if let m = meetings.filter({ $0.isLive(at: now) }).max(by: { $0.start < $1.start }) {
+        if let m = live {
             let elapsed = now.timeIntervalSince(m.start) / m.end.timeIntervalSince(m.start)
-            return .during(m, minutesLeft: Fmt.minutes(m.end.timeIntervalSince(now)), elapsed: (elapsed * 50).rounded() / 50)
+            let left = Fmt.minutes(m.end.timeIntervalSince(now))
+            let next = left <= Self.headsUpMinutes ? following(m) : nil
+            // A follow-on with a call becomes Join above; one without gets its own countdown.
+            if let n = next, n.link == nil, n.start.timeIntervalSince(now) <= 60 {
+                return .soon(n, minutes: Fmt.minutes(n.start.timeIntervalSince(now)))
+            }
+            return .during(m, minutesLeft: left, elapsed: (elapsed * 50).rounded() / 50, next: next)
         }
         if let n = meetings.first(where: { $0.start > now }), cal.isDate(n.start, inSameDayAs: now) {
             let mins = Fmt.minutes(n.start.timeIntervalSince(now))
@@ -171,9 +183,22 @@ final class AppModel: ObservableObject {
 
     // MARK: Popover content
 
+    /// The meeting in progress; with overlaps, the one that started last.
+    var live: Meeting? { meetings.filter { $0.isLive(at: now) }.max { $0.start < $1.start } }
+
+    /// The meeting that starts as `m` ends (or overlaps its end), if any.
+    func following(_ m: Meeting) -> Meeting? {
+        meetings.first { $0.key != m.key && $0.start > now && $0.start > m.start && $0.start <= m.end.addingTimeInterval(Self.backToBackGap) }
+    }
+
+    /// The meeting in progress when the hero has moved on to the next one, so it stays visible.
+    var liveBehindHero: Meeting? {
+        guard let l = live, l.key != hero?.key else { return nil }
+        return l
+    }
+
     /// What the top of the popover is about: a meeting starting soon wins over one in progress.
     var hero: Meeting? {
-        let live = meetings.filter { $0.isLive(at: now) }.max { $0.start < $1.start }
         let upcoming = meetings.first { $0.start > now }
         if let u = upcoming, live == nil || u.start.timeIntervalSince(now) <= 15 * 60 { return u }
         return live

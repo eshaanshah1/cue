@@ -431,9 +431,10 @@ enum BarArt {
         case .join(let m):
             let kind = m.link?.kind ?? .other
             return pill("Join \(m.shortTitle)", .call(kind), .call(kind))
-        case .during(let m, let left, let elapsed):
+        case .during(let m, let left, let elapsed, let next):
             let wrapping = left <= wrapUpMinutes
-            return pill("\(m.shortTitle) · \(left)m left", wrapping ? .orange : .white, .ring(CGFloat(elapsed), wrapping ? nil : .systemBlue))
+            let text = next.map { "\(left)m left · then \($0.shortTitle)" } ?? "\(m.shortTitle) · \(left)m left"
+            return pill(text, wrapping ? .orange : .white, .ring(CGFloat(elapsed), wrapping ? nil : .systemBlue))
         }
     }
 
