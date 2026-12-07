@@ -19,11 +19,9 @@ pub fn view(s: &Cue, c: &Colors, m: &Meeting, f: &EditForm) -> El {
     let title = input(c, "cue/edit/title", &f.title, "Title", Look::Sunk, |field| {
         field.on_edit(|s: &mut Cue| &mut s.edit.as_mut().expect("editing").title).on_submit(|s: &mut Cue, _: &mut Tx| s.save_edit())
     });
-    let when = row()
-        .gap(space::s1_5())
-        .center_y()
+    let when = super::chip_row()
         .child(chip(c, "cue/edit/day", Some(&icons::CALENDAR), &f.start.format("%a %-d %b").to_string()).on_press_tx(day_menu))
-        .child(chip(c, "cue/edit/start", Some(&icons::TIME), &clock::time(f.start)).on_press_tx(start_menu))
+        .child(chip(c, "cue/edit/start", None, &clock::time(f.start)).on_press_tx(start_menu))
         .child(text("–").font(ty::small()).color(c.text_muted))
         .child(chip(c, "cue/edit/end", None, &clock::time(f.end)).on_press_tx(end_menu));
     let guests: Vec<Person> = f.people.iter().filter(|p| !p.resource).cloned().collect();

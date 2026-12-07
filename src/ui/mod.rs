@@ -22,7 +22,7 @@ mod tests;
 
 use rune::{Color, Cursor, El, Icon, LineCap, Shape, Tx, canvas, el, row, text};
 use studio_ui::color::Colors;
-use studio_ui::components::{Button, Kind};
+use studio_ui::components::{Button, Chip, Kind};
 use studio_ui::icons;
 use studio_ui::text as ty;
 use studio_ui::space;
@@ -69,15 +69,20 @@ pub fn divider(c: &Colors) -> El {
     el().w_full().h(1.0).fill(c.border)
 }
 
-/// A pressable choice that opens a menu: the date, the time, a guest. studio-ui has no chip, and
-/// its select opens its options inside the window, too small here for a list of times, so this
-/// is a secondary button that opens a native menu.
+/// A pressable value that opens a menu: the date, the time, a guest. studio-ui's chip; the
+/// menu is native, since a list of times is longer than the popover.
 pub fn chip(c: &Colors, key: &str, i: Option<&'static Icon>, label: &str) -> El {
-    let mut b = Button::new(key.to_owned(), label.to_owned());
+    let mut b = Chip::new(key.to_owned(), label.to_owned());
     if let Some(i) = i {
         b = b.icon(i);
     }
     b.build(c)
+}
+
+/// One row of chips of a kind, pulled left by a chip's inset so its icon lines up with the text
+/// above.
+pub fn chip_row() -> El {
+    row().w_full().flex_wrap().center_y().gap(space::s0_5()).ml(-space::s2())
 }
 
 /// "‹ Today" back to the day, and a "…" menu when there is one.

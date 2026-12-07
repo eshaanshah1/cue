@@ -5,12 +5,12 @@
 use chrono::{Duration, Timelike};
 use rune::{Cursor, Drag, El, MagnifyEvent, Phase, PopupItem, PopupMenu, Tx, WheelEvent, col, el, row, text};
 use studio_ui::color::Colors;
-use studio_ui::components::{Block, BlockStyle, Button, Kind, Lane, Look, Timeline, input};
+use studio_ui::components::{Block, BlockStyle, Button, Chip, Kind, Lane, Look, Timeline, input};
 use studio_ui::icons;
 use studio_ui::text as ty;
 use studio_ui::space;
 
-use super::{chip, divider, hue};
+use super::{chip, chip_row, divider, hue};
 use crate::app::Cue;
 use crate::clock::{self, Time};
 use crate::compose::{Compose, FROM, Plan, TO, relative_day};
@@ -30,11 +30,6 @@ pub fn view(s: &Cue, c: &Colors, draft: &Compose) -> El {
     let field = input(c, "cue/compose/text", &draft.text, "Sync with Priya tomorrow at 3pm", Look::Sunk, |f| {
         f.on_edit(|s: &mut Cue| &mut s.compose.as_mut().expect("composing").text).on_submit(|s: &mut Cue, _: &mut Tx| s.create())
     });
-    let caption = match plan.people.as_slice() {
-        [] => "Your day".to_owned(),
-        [p] => format!("Your day and {}’s", p.first_name()),
-        _ => "Everyone’s free where it’s marked below".to_owned(),
-    };
     col()
         .w_full()
         .gap(space::s3())
@@ -44,7 +39,7 @@ pub fn view(s: &Cue, c: &Colors, draft: &Compose) -> El {
             col()
                 .w_full()
                 .gap(space::s1_5())
-                .child(row().w_full().center_y().child(text(plan.day.format("%A").to_string()).font(ty::small_strong()).color(c.text_muted)).child(el().grow(1.0)).child(text(caption).font(ty::small()).color(c.text_faint)))
+                .child(text(plan.day.format("%A").to_string()).font(ty::small_strong()).color(c.text_muted))
                 .child(find_a_time(s, c, draft, &plan)),
         )
         .child(hint(c, &plan))
@@ -52,39 +47,42 @@ pub fn view(s: &Cue, c: &Colors, draft: &Compose) -> El {
         .child(footer(c, draft, &plan))
 }
 
+/// One row per kind, its icon on the first chip: when, who, the call, and the calendar when
+/// there's a choice.
 fn chips(s: &Cue, c: &Colors, draft: &Compose, plan: &Plan) -> El {
     let time = match (plan.start, plan.end()) {
         (Some(a), Some(b)) => clock::range_short(a, b),
         _ => format!("{} min", plan.minutes),
     };
-    let mut r = row()
-        .w_full()
-        .flex_wrap()
-        .gap(space::s1_5())
+    let when = chip_row()
         .child(chip(c, "cue/compose/day", Some(&icons::CALENDAR), &relative_day(plan.day, s.now)).on_press_tx(day_menu))
-        .child(chip(c, "cue/compose/time", Some(&icons::TIME), &time).on_press_tx(time_menu));
+        .child(chip(c, "cue/compose/time", None, &time).on_press_tx(time_menu));
+    let mut who = chip_row();
     for (i, p) in plan.people.iter().enumerate() {
         let key = format!("cue/compose/person/{i}");
         let anchor = key.clone();
         let person = p.clone();
-        r = r.child(chip(c, &key, None, &p.display()).on_press_tx(move |s: &mut Cue, tx: &mut Tx| person_menu(s, tx, &anchor, &person)));
+        let icon = (i == 0).then_some(&icons::USER);
+        who = who.child(chip(c, &key, icon, &p.display()).on_press_tx(move |s: &mut Cue, tx: &mut Tx| person_menu(s, tx, &anchor, &person)));
     }
-    r = r.child(chip(c, "cue/compose/meet", Some(&icons::VIDEO), if draft.meet { "Google Meet" } else { "No video call" }).on_press(|s: &mut Cue| {
+    let have: Vec<String> = plan.people.iter().map(|p| p.email.to_lowercase()).collect();
+    if s.contacts().iter().any(|p| !have.contains(&p.email.to_lowercase())) {
+        let add = Chip::new("cue/compose/add", if plan.people.is_empty() { "Add person" } else { "Add" }).icon(&icons::ADD).muted(true);
+        who = who.child(add.build(c).on_press_tx(add_menu));
+    }
+    let call = chip_row().child(chip(c, "cue/compose/meet", Some(&icons::VIDEO), if draft.meet { "Google Meet" } else { "No video call" }).on_press(|s: &mut Cue| {
         if let Some(c) = s.compose.as_mut() {
             c.meet = !c.meet;
         }
     }));
+    let mut rows = col().w_full().child(when).child(who).child(call);
     let writable = s.writable_calendars();
     if writable.len() > 1 {
         let id = draft.calendar_id.clone().unwrap_or_else(|| s.primary_calendar_id());
         let name = writable.iter().find(|cal| cal.id == id).map_or("Calendar".to_owned(), |cal| cal.name().to_owned());
-        r = r.child(chip(c, "cue/compose/calendar", Some(&icons::CALENDAR), &name).on_press_tx(calendar_menu));
+        rows = rows.child(chip_row().child(chip(c, "cue/compose/calendar", Some(&icons::CALENDAR), &name).on_press_tx(calendar_menu)));
     }
-    let have: Vec<String> = plan.people.iter().map(|p| p.email.to_lowercase()).collect();
-    if s.contacts().iter().any(|p| !have.contains(&p.email.to_lowercase())) {
-        r = r.child(Button::new("cue/compose/add", "Add person").icon(&icons::ADD).kind(Kind::Ghost).build(c).on_press_tx(add_menu));
-    }
-    r
+    rows
 }
 
 /// Everyone's day side by side: your meetings, guests' busy time hatched, when everyone's free
