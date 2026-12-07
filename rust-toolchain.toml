@@ -1,0 +1,4 @@
+[toolchain]
+# Rune needs this toolchain; keep it in step with Rune's own rust-toolchain.toml when bumping its rev.
+channel = "1.99.1"
+components = ["clippy", "rustfmt"]

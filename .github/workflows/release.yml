@@ -1,0 +1,47 @@
+# Builds Cue.app on macOS and publishes it as a GitHub release. Run it from the Actions tab.
+#
+# Google sign-in needs the OAuth client: add it as the GOOGLE_OAUTH_JSON secret (the contents of
+# google-oauth.json). Without it the release reads macOS Calendar only.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version, e.g. 0.2.0 (blank: the one in Cargo.toml)"
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-15
+    env:
+      # .cargo/config.toml uses sccache locally; the runner builds without it.
+      CARGO_BUILD_RUSTC_WRAPPER: ""
+      VERSION_INPUT: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Version
+        id: v
+        run: |
+          v="${VERSION_INPUT:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}"
+          echo "version=${v#v}" >> "$GITHUB_OUTPUT"
+      - name: OAuth client
+        env:
+          GOOGLE_OAUTH_JSON: ${{ secrets.GOOGLE_OAUTH_JSON }}
+        run: |
+          if [ -n "$GOOGLE_OAUTH_JSON" ]; then printf '%s' "$GOOGLE_OAUTH_JSON" > google-oauth.json; fi
+      - name: Build Cue.app
+        run: scripts/bundle.sh
+      - name: Zip
+        run: ditto -c -k --keepParent build/Cue.app "Cue-${{ steps.v.outputs.version }}-macos-arm64.zip"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          gh release create "v$VERSION" Cue-*.zip --title "Cue $VERSION" --target "$GITHUB_SHA" --generate-notes \
+            --notes "For Apple silicon Macs. The app is signed ad hoc, not notarized: on first launch, right-click Cue.app and choose Open."

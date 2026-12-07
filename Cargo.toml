@@ -1,0 +1,53 @@
+[package]
+name = "cue"
+description = "A menu-bar calendar for macOS: your next meeting, its call in one click, and a reminder you can't miss."
+edition = "2024"
+license = "MIT"
+version = "0.2.0"
+publish = false
+
+[[bin]]
+name = "Cue"
+path = "src/main.rs"
+
+[dependencies]
+rune = { git = "https://github.com/eshaanshah1/studio", rev = "b93c11a426dac5c6df8013baebaaf5d9f77c5740" }
+studio-ui = { git = "https://github.com/eshaanshah1/studio", rev = "b93c11a426dac5c6df8013baebaaf5d9f77c5740" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+sha2 = "0.10"
+base64 = "0.22"
+getrandom = "0.3"
+regex-lite = "0.1"
+iana-time-zone = "0.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSDate", "NSString", "NSURL", "NSError", "NSNotification", "NSOperation", "NSPredicate", "block2"] }
+objc2-event-kit = { version = "0.3", default-features = false, features = ["std", "EKEventStore", "EKEvent", "EKCalendarItem", "EKObject", "EKCalendar", "EKParticipant", "EKTypes", "block2", "objc2-core-graphics"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColor", "CGColorSpace"] }
+block2 = "0.6"
+
+[features]
+# `--snapshot` in release builds: it renders through Rune's headless tooling (`--snap`), which
+# debug builds always have and release builds only with this.
+snapshot = ["rune/tooling"]
+
+# Rune and studio-ui come from the Studio repo (eshaanshah1/studio), all at one rev. Cargo does
+# not inherit Rune's patches from another workspace, so they sit here too, at that same rev,
+# so everything resolves to one Rune.
+[patch.crates-io]
+winit = { git = "https://github.com/eshaanshah1/studio", rev = "b93c11a426dac5c6df8013baebaaf5d9f77c5740" }
+sctk-adwaita = { git = "https://github.com/eshaanshah1/studio", rev = "b93c11a426dac5c6df8013baebaaf5d9f77c5740" }
+parley_engine = { git = "https://github.com/eshaanshah1/studio", rev = "b93c11a426dac5c6df8013baebaaf5d9f77c5740" }
+wgpu-hal = { git = "https://github.com/eshaanshah1/studio", rev = "b93c11a426dac5c6df8013baebaaf5d9f77c5740" }
+naga = { git = "https://github.com/eshaanshah1/studio", rev = "b93c11a426dac5c6df8013baebaaf5d9f77c5740" }
+accesskit_windows = { git = "https://github.com/eshaanshah1/studio", rev = "b93c11a426dac5c6df8013baebaaf5d9f77c5740" }
+accesskit_macos = { git = "https://github.com/eshaanshah1/studio", rev = "b93c11a426dac5c6df8013baebaaf5d9f77c5740" }
+accesskit_atspi_common = { git = "https://github.com/eshaanshah1/studio", rev = "b93c11a426dac5c6df8013baebaaf5d9f77c5740" }
+accesskit_unix = { git = "https://github.com/eshaanshah1/studio", rev = "b93c11a426dac5c6df8013baebaaf5d9f77c5740" }
+
+[profile.dev.package."*"]
+opt-level = 2

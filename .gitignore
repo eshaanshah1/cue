@@ -6,3 +6,5 @@ Resources/icon/Cue.iconset/
 google-oauth.json
 .DS_Store
 sandbox/
+target/
+.snap/
