@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use rune::{ConfiguredWindowOptions, Cx, DisplayTarget, El, Key, KeyEvent, MacWindowOptions, OverlayPlacement, SharedWindowSpec, Tx, WindowHandle, WindowOptions};
 use studio_ui::color::Colors;
 
-use crate::app::Cue;
+use crate::app::{Cue, Route};
 use crate::flow::{Day, Showing};
 use crate::ui;
 
@@ -62,13 +62,25 @@ pub fn primary(s: &Cue, cx: &mut Cx<Cue>) -> El {
     }
 }
 
-/// The popover's keys: Esc closes it, ⌘N makes an event.
+/// The popover's keys: Esc steps back a screen, then closes it; ⌘N makes an event; ⌘S saves an
+/// edit; ⌘Return creates the event; Return moves a dropped meeting.
 pub fn popover_key(s: &mut Cue, key: &KeyEvent, tx: &mut Tx) -> bool {
     if key.key == Key::Escape {
-        s.hide_popover();
+        if !s.back() {
+            s.hide_popover();
+        }
         true
     } else if key.is_command('n') {
         s.new_event(tx);
+        true
+    } else if key.is_command('s') && matches!(s.route, Route::Edit(_)) {
+        s.save_edit();
+        true
+    } else if key.key == Key::Enter && key.mods.cmd && s.route == Route::Compose {
+        s.create();
+        true
+    } else if key.key == Key::Enter && s.route == Route::Main && s.moving.as_ref().is_some_and(|m| m.dropped) {
+        s.commit_move();
         true
     } else {
         false
@@ -93,6 +105,11 @@ impl Cue {
         self.popover.open = true;
         self.popover.toggled = Some(Instant::now());
         self.refresh_if_stale(false);
+        // A sign-in from before Cue asked for everything gets asked once.
+        if self.missing_access() && self.route == Route::Main && !self.settings.asked_for_access() {
+            self.settings.set_asked_for_access();
+            self.route = Route::Permission;
+        }
         POPOVER.with(|p| {
             if let Some(window) = p.borrow().as_ref() {
                 if let Some(at) = under(crate::tray::rect(), ui::popover::WIDTH) {
@@ -111,6 +128,8 @@ impl Cue {
         }
         self.popover.open = false;
         self.popover.toggled = Some(Instant::now());
+        self.moving = None;
+        self.grab = None;
         POPOVER.with(|p| {
             if let Some(window) = p.borrow().as_ref() {
                 window.hide();

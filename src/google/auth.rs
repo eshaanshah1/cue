@@ -60,6 +60,31 @@ pub struct Account {
 pub struct Tokens {
     pub access: String,
     pub expires_in: u64,
+    /// What Google granted, space-separated. Older sign-ins only have read access.
+    pub scope: Option<String>,
+}
+
+/// What a granted scope string allows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Scopes(pub String);
+
+impl Scopes {
+    pub fn can_write(&self) -> bool {
+        self.0.contains("auth/calendar.events") || self.0.split_whitespace().any(|s| s.ends_with("auth/calendar"))
+    }
+
+    pub fn can_see_coworkers(&self) -> bool {
+        self.0.contains("auth/directory.readonly")
+    }
+
+    pub fn can_see_groups(&self) -> bool {
+        self.0.contains("auth/cloud-identity.groups")
+    }
+
+    /// Everything Cue asks for.
+    pub fn complete(&self) -> bool {
+        self.can_write() && self.can_see_coworkers() && self.can_see_groups()
+    }
 }
 
 #[derive(Deserialize)]
@@ -85,7 +110,7 @@ fn forget() {
 /// has been forgotten).
 pub fn refresh(client: &Client, account: &Account) -> Result<Tokens, GoogleError> {
     match token_request(client, &[("refresh_token", account.refresh.as_str()), ("grant_type", "refresh_token")]) {
-        Ok(t) => Ok(Tokens { access: t.access_token, expires_in: t.expires_in }),
+        Ok(t) => Ok(Tokens { access: t.access_token, expires_in: t.expires_in, scope: t.scope }),
         Err(GoogleError::Expired) => {
             forget();
             Err(GoogleError::Expired)
@@ -140,7 +165,7 @@ pub fn sign_in(client: &Client, cancel: Arc<AtomicBool>, open: impl FnOnce(Strin
     let refresh = t.refresh_token.clone().ok_or(GoogleError::NoRefreshToken)?;
     let email = t.id_token.as_deref().and_then(email_from_id_token).unwrap_or_else(|| "Google account".to_owned());
     Credentials::system().write(KEYCHAIN_SERVICE, &email, refresh.as_bytes()).map_err(|e| GoogleError::Keychain(e.to_string()))?;
-    Ok((Account { email, refresh }, Tokens { access: t.access_token, expires_in: t.expires_in }))
+    Ok((Account { email, refresh }, Tokens { access: t.access_token, expires_in: t.expires_in, scope: t.scope }))
 }
 
 fn token_request(client: &Client, params: &[(&str, &str)]) -> Result<TokenResponse, GoogleError> {
@@ -267,6 +292,15 @@ mod tests {
         assert_eq!(q[0], ("state".into(), "a+b".into()));
         assert_eq!(q[1], ("code".into(), "4/0Ab".into()));
         assert_eq!(q[2], ("scope".into(), "email openid".into()));
+    }
+
+    #[test]
+    fn scopes_say_what_cue_may_do() {
+        let old = Scopes("https://www.googleapis.com/auth/calendar.readonly email".into());
+        assert!(!old.can_write() && !old.complete());
+        let all = Scopes(SCOPE.into());
+        assert!(all.can_write() && all.can_see_coworkers() && all.can_see_groups() && all.complete());
+        assert!(Scopes("https://www.googleapis.com/auth/calendar".into()).can_write());
     }
 
     #[test]

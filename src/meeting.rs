@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 use regex_lite::Regex;
 
 use crate::clock::{self, Time};
+use crate::people::Person;
 
 /// A call link and the service it's on ("Google Meet", "Zoom").
 #[derive(Clone, Debug, PartialEq)]
@@ -83,6 +84,17 @@ pub struct Meeting {
     pub web_url: Option<String>,
     /// A booked room or a place, shown beside the call.
     pub room: Option<String>,
+    /// Google only: the calendar that holds it, for writing back.
+    pub calendar_id: Option<String>,
+    /// Who's invited, as the calendar lists them. From Google this includes you and any rooms,
+    /// so writing it back keeps both; from macOS Calendar it's everyone else.
+    pub people: Vec<Person>,
+    pub notes: Option<String>,
+    /// Your reply: accepted, tentative, declined or needsAction.
+    pub self_status: Option<String>,
+    pub is_organizer: bool,
+    /// Yours to change: on a calendar you can write to, and yours or open to guests' edits.
+    pub can_modify: bool,
 }
 
 impl Meeting {
@@ -98,6 +110,36 @@ impl Meeting {
     /// Fits the menu bar: whole words up to about 18 characters, then an ellipsis.
     pub fn short_title(&self) -> String {
         short_title(&self.title)
+    }
+
+    /// A meeting with only these basics; the rest is filled in by whoever reads it.
+    pub fn new(id: impl Into<String>, title: impl Into<String>, start: Time, end: Time, category: usize, calendar_name: impl Into<String>) -> Meeting {
+        Meeting {
+            id: id.into(),
+            title: title.into(),
+            start,
+            end,
+            category,
+            calendar_name: calendar_name.into(),
+            link: None,
+            web_url: None,
+            room: None,
+            calendar_id: None,
+            people: Vec::new(),
+            notes: None,
+            self_status: None,
+            is_organizer: false,
+            can_modify: false,
+        }
+    }
+
+    /// You're on the guest list (so you can reply).
+    pub fn invited(&self) -> bool {
+        self.people.iter().any(|p| p.is_self)
+    }
+
+    pub fn organizer(&self) -> Option<&Person> {
+        self.people.iter().find(|p| p.organizer && !p.is_self)
     }
 }
 

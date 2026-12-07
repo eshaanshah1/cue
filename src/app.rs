@@ -4,9 +4,14 @@
 
 use std::time::Instant;
 
-use rune::{AppHandle, PopupItem, PopupMenu, Tx};
+use rune::{AppHandle, PopupItem, PopupMenu, TextEdit, Tx};
 
 use crate::clock::{self, Time};
+use crate::compose::{Compose, Plan};
+use crate::google::auth::Scopes;
+use crate::moving::Moving;
+use crate::people::Person;
+use crate::store::Store;
 use crate::flow::{Day, Flow, Showing};
 use crate::meeting::{self, CallKind, Meeting};
 use crate::settings::{self, Settings, Source};
@@ -32,6 +37,57 @@ pub enum Gate {
     MacosWaiting,
     /// macOS calendar access was refused.
     MacosDenied,
+}
+
+/// Which screen the popover shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Route {
+    /// The day.
+    Main,
+    /// New event: the text, the chips and Find a time.
+    Compose,
+    /// A meeting's details, by key.
+    Detail(String),
+    /// Editing a meeting, by key.
+    Edit(String),
+    /// Asking Google for more access.
+    Permission,
+}
+
+/// The edit form's fields, from the meeting as it was when editing began.
+#[derive(Clone, Debug)]
+pub struct EditForm {
+    pub key: String,
+    pub title: TextEdit,
+    pub start: Time,
+    pub end: Time,
+    pub notes: TextEdit,
+    pub people: Vec<Person>,
+    /// The "Name or email" field, while adding someone by typing.
+    pub adding: Option<TextEdit>,
+    pub confirm_delete: bool,
+    pub saving: bool,
+    pub error: Option<String>,
+}
+
+impl EditForm {
+    pub fn new(m: &Meeting) -> EditForm {
+        let mut title = TextEdit::new(m.title.clone());
+        title.focused = true;
+        title.set_caret(title.text.len());
+        EditForm {
+            key: m.key(),
+            title,
+            start: m.start,
+            end: m.end,
+            notes: TextEdit::new(m.notes.clone().unwrap_or_default()),
+            people: m.people.clone(),
+            adding: None,
+            confirm_delete: false,
+            saving: false,
+            error: None,
+        }
+    }
 }
 
 /// The popover's window state.
@@ -65,6 +121,17 @@ pub struct Cue {
     pub popover: Popover,
     /// The alert has had keyboard focus since it opened.
     pub alert_focused: bool,
+    pub route: Route,
+    /// The New event draft: it survives the popover closing, until it's made or cancelled.
+    pub compose: Option<Compose>,
+    pub edit: Option<EditForm>,
+    /// A meeting being dragged on the ribbon. Gone when the popover closes.
+    pub moving: Option<Moving>,
+    /// The ribbon drag in progress: the meeting's key and the start it was dragged from.
+    pub grab: Option<(String, Time)>,
+    /// What went wrong replying from the details screen.
+    pub detail_error: Option<String>,
+    pub store: Store,
     /// A snapshot scene: the primary window draws this desk instead of the popover.
     pub desk: Option<Desk>,
     pub app: Option<AppHandle<Cue>>,
@@ -83,13 +150,20 @@ impl Cue {
             flow: Flow::default(),
             source: settings.source(),
             alerts: settings.alerts(),
-            settings,
             login: false,
             gate: Gate::Open,
             account: None,
             sync: Sync::default(),
             popover: Popover::default(),
             alert_focused: false,
+            route: Route::Main,
+            compose: None,
+            edit: None,
+            moving: None,
+            grab: None,
+            detail_error: None,
+            store: Store::new(Scopes(settings.scopes())),
+            settings,
             desk: None,
             app,
         }
@@ -101,6 +175,14 @@ impl Cue {
 
     pub fn find(&self, key: &str) -> Option<&Meeting> {
         self.meetings.iter().find(|m| m.key() == key)
+    }
+
+    /// The meeting the details screen shows.
+    pub fn detail_meeting(&self) -> Option<&Meeting> {
+        match &self.route {
+            Route::Detail(k) => self.find(k),
+            _ => None,
+        }
     }
 
     /// The meeting the alert or the card is for.
@@ -115,6 +197,7 @@ impl Cue {
         self.now = clock::now();
         if !self.demo {
             self.poll(before);
+            self.request_busy();
         }
         self.settle(tx);
         self.popover.open || self.flow.showing != Showing::Nothing || self.desk.is_some()
@@ -173,13 +256,85 @@ impl Cue {
         self.hide_popover();
     }
 
-    /// Phase 1 makes events in the calendar itself: Google's editor, or Calendar.app.
+    /// New event: Cue's own compose screen with Google, or Calendar.app with macOS Calendar.
     pub fn new_event(&mut self, tx: &mut Tx) {
-        match self.source {
-            Source::Google => self.open_link("https://calendar.google.com/calendar/r/eventedit", tx),
-            Source::Macos => self.open_calendar_app(tx),
+        if !self.can_create() {
+            if self.source == Source::Macos {
+                self.open_calendar_app(tx);
+                self.hide_popover();
+            }
+            return;
         }
-        self.hide_popover();
+        if !self.can_write() {
+            self.route = Route::Permission;
+            return;
+        }
+        let c = self.compose.get_or_insert_with(Compose::default);
+        c.text.focused = true;
+        self.moving = None;
+        self.route = Route::Compose;
+    }
+
+    pub fn cancel_compose(&mut self) {
+        self.compose = None;
+        self.route = Route::Main;
+    }
+
+    /// The compose draft, worked out against your contacts and everyone's busy time.
+    pub fn plan(&self, c: &Compose) -> Plan {
+        let primary = self.primary_calendar_id();
+        c.plan(&self.contacts(), self.now, &primary, |id, day| if id == primary.to_lowercase() { self.my_busy(day) } else { self.busy_of(id, day) })
+    }
+
+    /// A meeting's details.
+    pub fn open_detail(&mut self, key: &str) {
+        self.detail_error = None;
+        self.moving = None;
+        self.route = Route::Detail(key.to_owned());
+    }
+
+    pub fn edit(&mut self, key: &str) {
+        if !self.can_write() {
+            self.route = Route::Permission;
+            return;
+        }
+        let Some(m) = self.find(key) else { return };
+        self.edit = Some(EditForm::new(m));
+        self.route = Route::Edit(key.to_owned());
+    }
+
+    /// Esc: one screen back (a move drops first). False on the day, where Esc closes instead.
+    pub fn back(&mut self) -> bool {
+        match &self.route {
+            Route::Main if self.moving.is_some() => self.moving = None,
+            Route::Main => return false,
+            Route::Edit(k) => {
+                let k = k.clone();
+                if self.edit.as_ref().is_some_and(|f| f.adding.is_some()) {
+                    if let Some(f) = self.edit.as_mut() {
+                        f.adding = None;
+                    }
+                    return true;
+                }
+                self.edit = None;
+                self.route = Route::Detail(k);
+            }
+            _ => self.route = Route::Main,
+        }
+        true
+    }
+
+    /// Whether a meeting can be dragged to a new time: Google, not started, and yours or one
+    /// you're invited to.
+    pub fn can_move(&self, m: &Meeting) -> bool {
+        self.source == Source::Google && m.calendar_id.is_some() && m.start > self.now && (m.can_modify || m.invited())
+    }
+
+    /// Copies the call link.
+    pub fn copy_link(&mut self, key: &str, tx: &mut Tx) {
+        if let Some(link) = self.find(key).and_then(|m| m.link.as_ref()) {
+            tx.copy(link.url.clone());
+        }
     }
 
     pub fn open_calendar(&mut self, tx: &mut Tx) {

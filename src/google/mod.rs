@@ -1,8 +1,11 @@
-//! Google Calendar, read-only for now: sign-in (`auth`), the calendar list and today's and
-//! tomorrow's events, trimmed with `fields` so each poll is a few KB. No disk cache, no cookies:
-//! Cue keeps nothing from the network on disk.
+//! Google: sign-in (`auth`); the calendar list and today's and tomorrow's events, trimmed with
+//! `fields` so each poll is a few KB; writing back (create, edit, move, reply, delete); free/busy;
+//! and the People and Cloud Identity APIs for coworkers and groups (`people`). No disk cache, no
+//! cookies: Cue keeps nothing from the network on disk.
 
 pub mod auth;
+pub mod people;
+pub mod write;
 
 use std::time::Duration;
 
@@ -10,6 +13,7 @@ use serde::Deserialize;
 
 use crate::clock::{self, Time};
 use crate::meeting::{self, Known, Meeting, MeetingLink};
+use crate::people::Person;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum GoogleError {
@@ -23,6 +27,8 @@ pub enum GoogleError {
     Keychain(String),
     Http(u16),
     Network(String),
+    /// The sign-in can read the calendar but not change it (one from before Cue asked).
+    NeedsWriteAccess,
 }
 
 impl std::fmt::Display for GoogleError {
@@ -39,12 +45,13 @@ impl std::fmt::Display for GoogleError {
             GoogleError::Keychain(e) => return write!(f, "Couldn’t save the sign-in to the Keychain: {e}"),
             GoogleError::Http(code) => return write!(f, "Google returned an error ({code})."),
             GoogleError::Network(_) => "Couldn’t reach Google. Check your connection.",
+            GoogleError::NeedsWriteAccess => "Cue needs permission to change your calendar.",
         })
     }
 }
 
 const BASE: &str = "https://www.googleapis.com/calendar/v3";
-const EVENT_FIELDS: &str = "id,iCalUID,summary,status,eventType,start(dateTime),end(dateTime),hangoutLink,location,description,htmlLink,conferenceData(conferenceId,entryPoints(entryPointType,uri,meetingCode,passcode,password),conferenceSolution(name)),attendees(email,self,responseStatus,resource,displayName)";
+const EVENT_FIELDS: &str = "id,iCalUID,summary,status,eventType,start(dateTime),end(dateTime),hangoutLink,location,description,htmlLink,conferenceData(conferenceId,entryPoints(entryPointType,uri,meetingCode,passcode,password),conferenceSolution(name)),attendees(email,displayName,self,responseStatus,resource,optional,organizer,comment),organizer(self),guestsCanModify";
 
 /// One HTTP client: 20-second timeouts, statuses as values rather than errors.
 fn agent() -> ureq::Agent {
@@ -61,13 +68,42 @@ fn form(params: &[(&str, &str)]) -> String {
 }
 
 fn get<T: for<'de> Deserialize<'de>>(url: &str, token: &str) -> Result<T, GoogleError> {
-    let mut res = agent().get(url).header("Authorization", &format!("Bearer {token}")).call().map_err(|e| GoogleError::Network(e.to_string()))?;
-    let status = res.status().as_u16();
-    if !(200..300).contains(&status) {
-        return Err(if status == 401 { GoogleError::Expired } else { GoogleError::Http(status) });
-    }
-    let body = res.body_mut().read_to_string().map_err(|e| GoogleError::Network(e.to_string()))?;
+    let body = send("GET", url, None, token)?;
     serde_json::from_str(&body).map_err(|e| GoogleError::Network(e.to_string()))
+}
+
+/// One request; the body as text when Google says yes. A 403 for want of a scope is
+/// [`GoogleError::NeedsWriteAccess`], which sends the user to the permission screen.
+fn send(method: &str, url: &str, body: Option<&serde_json::Value>, token: &str) -> Result<String, GoogleError> {
+    let (status, text) = request(method, url, body, token)?;
+    if !(200..300).contains(&status) {
+        return Err(status_error(status, &text));
+    }
+    Ok(text)
+}
+
+/// The status and body, whatever the status.
+fn request(method: &str, url: &str, body: Option<&serde_json::Value>, token: &str) -> Result<(u16, String), GoogleError> {
+    let agent = agent();
+    let auth = format!("Bearer {token}");
+    let net = |e: ureq::Error| GoogleError::Network(e.to_string());
+    let mut res = match (method, body) {
+        ("GET", _) => agent.get(url).header("Authorization", &auth).call().map_err(net)?,
+        ("DELETE", _) => agent.delete(url).header("Authorization", &auth).call().map_err(net)?,
+        ("POST", b) => agent.post(url).header("Authorization", &auth).header("Content-Type", "application/json").send(b.map(|b| b.to_string()).unwrap_or_default()).map_err(net)?,
+        (_, b) => agent.patch(url).header("Authorization", &auth).header("Content-Type", "application/json").send(b.map(|b| b.to_string()).unwrap_or_default()).map_err(net)?,
+    };
+    let status = res.status().as_u16();
+    let text = res.body_mut().read_to_string().unwrap_or_default();
+    Ok((status, text))
+}
+
+fn status_error(status: u16, body: &str) -> GoogleError {
+    match status {
+        401 => GoogleError::Expired,
+        403 if body.contains("insufficient") || body.contains("ACCESS_TOKEN_SCOPE_INSUFFICIENT") => GoogleError::NeedsWriteAccess,
+        _ => GoogleError::Http(status),
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -80,6 +116,7 @@ pub struct Calendar {
     selected: Option<bool>,
     pub primary: Option<bool>,
     hidden: Option<bool>,
+    access_role: Option<String>,
 }
 
 impl Calendar {
@@ -95,6 +132,11 @@ impl Calendar {
     pub fn category(&self) -> usize {
         meeting::category_for(self.background_color.as_deref().and_then(meeting::hex_rgb), &self.id)
     }
+
+    /// Events can be added to it and changed on it.
+    pub fn writable(&self) -> bool {
+        matches!(self.access_role.as_deref(), Some("owner" | "writer"))
+    }
 }
 
 pub fn calendars(token: &str) -> Result<Vec<Calendar>, GoogleError> {
@@ -107,7 +149,7 @@ pub fn calendars(token: &str) -> Result<Vec<Calendar>, GoogleError> {
     let mut out = Vec::new();
     let mut page_token: Option<String> = None;
     loop {
-        let mut url = format!("{BASE}/users/me/calendarList?maxResults=250&fields={}", enc("items(id,summary,summaryOverride,backgroundColor,selected,primary,hidden),nextPageToken"));
+        let mut url = format!("{BASE}/users/me/calendarList?maxResults=250&fields={}", enc("items(id,summary,summaryOverride,backgroundColor,selected,primary,hidden,accessRole),nextPageToken"));
         if let Some(t) = &page_token {
             url.push_str(&format!("&pageToken={}", enc(t)));
         }
@@ -137,6 +179,14 @@ pub struct Event {
     html_link: Option<String>,
     conference_data: Option<Conference>,
     attendees: Option<Vec<Attendee>>,
+    organizer: Option<Organizer>,
+    guests_can_modify: Option<bool>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct Organizer {
+    #[serde(rename = "self")]
+    is_self: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -177,6 +227,25 @@ struct Attendee {
     resource: Option<bool>,
     display_name: Option<String>,
     email: Option<String>,
+    optional: Option<bool>,
+    organizer: Option<bool>,
+    comment: Option<String>,
+}
+
+impl Attendee {
+    fn person(&self) -> Option<Person> {
+        Some(Person {
+            email: self.email.clone()?,
+            name: self.display_name.clone(),
+            status: self.response_status.clone(),
+            is_self: self.is_self == Some(true),
+            organizer: self.organizer == Some(true),
+            optional: self.optional == Some(true),
+            resource: self.resource == Some(true),
+            comment: self.comment.clone(),
+            is_group: false,
+        })
+    }
 }
 
 impl Event {
@@ -188,6 +257,10 @@ impl Event {
 
 /// The calendar's timed events from `from` to `to`, one occurrence per recurring event.
 pub fn events(calendar_id: &str, from: Time, to: Time, token: &str) -> Result<Vec<Event>, GoogleError> {
+    events_with(calendar_id, from, to, token, EVENT_FIELDS)
+}
+
+fn events_with(calendar_id: &str, from: Time, to: Time, token: &str, fields: &str) -> Result<Vec<Event>, GoogleError> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Page {
@@ -202,7 +275,7 @@ pub fn events(calendar_id: &str, from: Time, to: Time, token: &str) -> Result<Ve
             enc(calendar_id),
             enc(&from.to_rfc3339()),
             enc(&to.to_rfc3339()),
-            enc(&format!("items({EVENT_FIELDS}),nextPageToken")),
+            enc(&format!("items({fields}),nextPageToken")),
         );
         if let Some(t) = &page_token {
             url.push_str(&format!("&pageToken={}", enc(t)));
@@ -248,22 +321,21 @@ pub fn meeting(e: &Event, calendar: &Calendar) -> Option<Meeting> {
         (meeting::detect(&[e.location.as_deref(), e.description.as_deref()]), Known::default())
     };
     let link = link.map(|l| l.reading(&[e.location.as_deref(), notes.as_deref()], known));
-    let rooms: Vec<&str> = attendees
-        .iter()
-        .filter(|a| a.resource == Some(true) && a.response_status.as_deref() != Some("declined"))
-        .filter_map(|a| a.display_name.as_deref().or(a.email.as_deref()))
-        .collect();
-    Some(Meeting {
-        id: e.id.clone(),
-        title: e.summary.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "Untitled".into()),
-        start,
-        end,
-        category: calendar.category(),
-        calendar_name: calendar.name().to_owned(),
-        link,
-        web_url: e.html_link.clone(),
-        room: if rooms.is_empty() { meeting::place(e.location.as_deref()) } else { Some(rooms.join(", ")) },
-    })
+    // Rooms stay in the list, so writing the guest list back never drops the booking.
+    let people: Vec<Person> = attendees.iter().filter_map(Attendee::person).collect();
+    let rooms: Vec<String> = people.iter().filter(|p| p.resource && p.status.as_deref() != Some("declined")).map(Person::display).collect();
+    let organizer = e.organizer.as_ref().and_then(|o| o.is_self) == Some(true) || e.attendees.is_none();
+    let mut m = Meeting::new(e.id.clone(), e.summary.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "Untitled".into()), start, end, calendar.category(), calendar.name());
+    m.link = link;
+    m.web_url = e.html_link.clone();
+    m.room = if rooms.is_empty() { meeting::place(e.location.as_deref()) } else { Some(rooms.join(", ")) };
+    m.calendar_id = Some(calendar.id.clone());
+    m.self_status = people.iter().find(|p| p.is_self).and_then(|p| p.status.clone());
+    m.people = people;
+    m.notes = notes;
+    m.is_organizer = organizer;
+    m.can_modify = calendar.writable() && (organizer || e.guests_can_modify == Some(true));
+    Some(m)
 }
 
 /// The window Cue reads: from today's midnight to tomorrow's end.
@@ -272,10 +344,17 @@ pub fn window(now: Time) -> (Time, Time) {
     (today, clock::add_days(today, 2))
 }
 
+/// What a read brings back: the meetings, and every calendar (for where new events can go).
+pub struct Read {
+    pub meetings: Vec<Meeting>,
+    pub calendars: Vec<Calendar>,
+}
+
 /// Every shown calendar's meetings in the window, primary first (so an event on several
 /// calendars keeps your own calendar's colour), deduplicated and in order.
-pub fn fetch(token: &str, now: Time) -> Result<Vec<Meeting>, GoogleError> {
-    let mut chosen: Vec<Calendar> = calendars(token)?.into_iter().filter(Calendar::shown).collect();
+pub fn fetch(token: &str, now: Time) -> Result<Read, GoogleError> {
+    let all = calendars(token)?;
+    let mut chosen: Vec<Calendar> = all.iter().filter(|c| c.shown()).cloned().collect();
     chosen.sort_by_key(|c| if c.primary == Some(true) { 0 } else { 1 });
     let (from, to) = window(now);
     let results: Vec<Result<Vec<Event>, GoogleError>> = std::thread::scope(|scope| {
@@ -294,7 +373,49 @@ pub fn fetch(token: &str, now: Time) -> Result<Vec<Meeting>, GoogleError> {
         }
     }
     out.sort_by(|a, b| (a.start, a.end).cmp(&(b.start, b.end)));
-    Ok(out)
+    Ok(Read { meetings: out, calendars: all })
+}
+
+/// Busy time on someone's calendar, or that Google won't say.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FreeBusy {
+    pub busy: Vec<(Time, Time)>,
+    /// Their calendar isn't shared with you, or isn't on Google.
+    pub unavailable: bool,
+}
+
+/// When each of `ids` (emails or calendar IDs) is busy from `from` to `to`, keyed by lowercase id.
+pub fn free_busy(ids: &[String], from: Time, to: Time, token: &str) -> Result<std::collections::HashMap<String, FreeBusy>, GoogleError> {
+    #[derive(Deserialize)]
+    struct Span {
+        start: String,
+        end: String,
+    }
+    #[derive(Deserialize)]
+    struct Cal {
+        busy: Option<Vec<Span>>,
+        errors: Option<Vec<serde_json::Value>>,
+    }
+    #[derive(Deserialize)]
+    struct Answer {
+        calendars: Option<std::collections::HashMap<String, Cal>>,
+    }
+    let body = serde_json::json!({
+        "timeMin": from.to_rfc3339(),
+        "timeMax": to.to_rfc3339(),
+        "items": ids.iter().map(|id| serde_json::json!({ "id": id })).collect::<Vec<_>>(),
+    });
+    let text = send("POST", &format!("{BASE}/freeBusy"), Some(&body), token)?;
+    let answer: Answer = serde_json::from_str(&text).map_err(|e| GoogleError::Network(e.to_string()))?;
+    Ok(answer
+        .calendars
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(id, cal)| {
+            let busy = cal.busy.unwrap_or_default().iter().filter_map(|s| Some((date(Some(&s.start))?, date(Some(&s.end))?))).collect();
+            (id.to_lowercase(), FreeBusy { busy, unavailable: !cal.errors.unwrap_or_default().is_empty() })
+        })
+        .collect())
 }
 
 #[cfg(test)]

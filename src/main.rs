@@ -8,13 +8,17 @@
 
 mod app;
 mod clock;
+mod compose;
 mod demo;
 mod eventkit;
 mod flow;
 mod google;
 mod meeting;
+mod moving;
+mod people;
 mod settings;
 mod snapshot;
+mod store;
 mod sync;
 mod tray;
 mod ui;

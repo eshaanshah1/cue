@@ -5,15 +5,19 @@
 
 use std::path::Path;
 
-use rune::{Cx, El, col, el, row, text};
+use rune::{Cx, El, TextEdit, col, el, row, text};
 use studio_ui::color::Colors;
 use studio_ui::text as ty;
 use studio_ui::space;
 
-use crate::app::{Cue, Gate};
+use crate::app::{Cue, Gate, Route};
 use crate::clock;
+use crate::compose::Compose;
 use crate::demo;
 use crate::flow::{Day, Flow};
+use crate::google::auth::Scopes;
+use crate::meeting::Meeting;
+use crate::moving::Moving;
 use crate::ui::{self, bar};
 
 /// What the primary window draws in a snapshot.
@@ -54,6 +58,54 @@ pub const SCENES: &[(&str, Scene)] = &[
     ("alert", |s| alert(s, "10:29:18")),
     ("alert-zoom", |s| alert(s, "10:59:18")),
     ("card", |s| at(s, "10:29:18", Desk::Card)),
+    ("compose-conflict", |s| compose(s, "Design sync with Priya tomorrow at 3pm")),
+    ("compose-ok", |s| compose(s, "Design sync with Priya tomorrow at 4pm")),
+    ("compose-unknown", |s| compose(s, "Sync with Sanket today at 6.30")),
+    ("findtime", |s| compose(s, "Sync with Priya and Rahul tomorrow 45m")),
+    ("detail", |s| {
+        at(s, "10:18", Desk::Popover);
+        s.route = Route::Detail(one_on_one(s).key());
+    }),
+    ("detail-invite", |s| {
+        at(s, "10:18", Desk::Popover);
+        let key = s.meetings.iter().find(|m| m.title == "Private Cloud design review").map(Meeting::key).unwrap_or_default();
+        if let Some(m) = s.meetings.iter_mut().find(|m| m.key() == key) {
+            m.self_status = Some("tentative".into());
+            for p in m.people.iter_mut().filter(|p| p.is_self) {
+                p.status = Some("tentative".into());
+            }
+            if let Some(p) = m.people.iter_mut().find(|p| p.email.starts_with("sara")) {
+                p.email = "mobile-platform@browserstack.com".into();
+                p.name = None;
+                p.is_group = true;
+            }
+        }
+        s.route = Route::Detail(key);
+    }),
+    ("edit", |s| {
+        at(s, "10:18", Desk::Popover);
+        let key = one_on_one(s).key();
+        if let Some(m) = s.meetings.iter_mut().find(|m| m.key() == key) {
+            m.is_organizer = true;
+        }
+        s.edit(&key);
+    }),
+    ("move-strip", |s| moving(s, "AI Harness sync", "12:15", false, None)),
+    ("move-strip-drop", |s| moving(s, "AI Harness sync", "13:30", true, None)),
+    ("move-lanes", |s| moving(s, "AI Harness sync", "11:45", false, Some(&["rahul", "priya", "aman", "neha"]))),
+    ("move-propose", |s| {
+        at(s, "10:18", Desk::Popover);
+        if let Some(m) = s.meetings.iter_mut().find(|m| m.title == "Private Cloud design review") {
+            m.can_modify = false;
+            m.is_organizer = false;
+        }
+        moving_at(s, "Private Cloud design review", "12:00", true);
+    }),
+    ("permission", |s| {
+        at(s, "10:18", Desk::Popover);
+        s.store.scopes = Scopes("https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.readonly email".into());
+        s.route = Route::Permission;
+    }),
 ];
 
 /// Each scene's window size, in points.
@@ -66,6 +118,18 @@ const SIZES: &[(&str, (u32, u32))] = &[
     ("alert", (1440, 900)),
     ("alert-zoom", (1440, 900)),
     ("card", (460, 330)),
+    ("compose-conflict", (420, 560)),
+    ("compose-ok", (420, 560)),
+    ("compose-unknown", (420, 560)),
+    ("findtime", (420, 560)),
+    ("detail", (420, 600)),
+    ("detail-invite", (420, 720)),
+    ("edit", (420, 560)),
+    ("move-strip", (420, 600)),
+    ("move-strip-drop", (420, 600)),
+    ("move-lanes", (420, 640)),
+    ("move-propose", (420, 600)),
+    ("permission", (420, 400)),
 ];
 
 fn at(s: &mut Cue, time: &str, desk: Desk) {
@@ -77,6 +141,36 @@ fn at(s: &mut Cue, time: &str, desk: Desk) {
     s.gate = Gate::Open;
     s.flow = Flow::default();
     s.desk = Some(desk);
+}
+
+/// New event with `text` typed.
+fn compose(s: &mut Cue, text: &str) {
+    at(s, "10:18", Desk::Popover);
+    s.compose = Some(Compose { text: TextEdit::new(text), ..Compose::default() });
+    s.route = Route::Compose;
+}
+
+fn one_on_one(s: &Cue) -> Meeting {
+    s.meetings.iter().find(|m| m.title == "1:1 with Rahul").cloned().expect("the demo's 1:1")
+}
+
+/// A meeting dragged to `to` (dropped or still held), with only the guests named in `keep`.
+fn moving(s: &mut Cue, title: &str, to: &str, dropped: bool, keep: Option<&[&str]>) {
+    at(s, "10:18", Desk::Popover);
+    if let Some(keep) = keep
+        && let Some(m) = s.meetings.iter_mut().find(|m| m.title == title)
+    {
+        m.people.retain(|p| p.is_self || keep.iter().any(|k| p.email.starts_with(k)));
+    }
+    moving_at(s, title, to, dropped);
+}
+
+fn moving_at(s: &mut Cue, title: &str, to: &str, dropped: bool) {
+    let Some(m) = s.meetings.iter().find(|m| m.title == title).cloned() else { return };
+    let mut mv = Moving::new(m);
+    mv.pick(demo::today_at(s.now, to));
+    mv.dropped = dropped;
+    s.moving = Some(mv);
 }
 
 /// The alert for the call starting next.

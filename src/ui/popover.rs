@@ -1,29 +1,41 @@
 //! The popover under the menu-bar item: the next meeting and its Join, the day as a ribbon,
 //! what's later today and tomorrow, and a footer to make an event, open the calendar and reach
 //! the settings. Before there's anything to show: the Google sign-in, or macOS Calendar access.
+//! A meeting pressed opens its details; New event opens compose; the other screens are routes
+//! (`app::Route`) drawn in the same panel.
 
 use rune::{Cursor, El, Tx, col, el, row, text};
 use studio_ui::color::Colors;
-use studio_ui::components::{Button, Kind, Lane, Timeline, Block};
+use studio_ui::components::{Button, Kind};
 use studio_ui::icons;
 use studio_ui::text as ty;
 use studio_ui::{radius, space};
 
 use super::{divider, hue, icon};
-use crate::app::{Cue, Gate};
+use crate::app::{Cue, Gate, Route};
 use crate::clock;
-use crate::flow::{self, Day};
+use crate::flow;
 use crate::meeting::Meeting;
 use crate::settings::Source;
 
 /// The popover's width, in points.
 pub const WIDTH: f32 = 340.0;
-const INNER: f32 = WIDTH - 2.0 * studio_ui::space::S4;
+pub const INNER: f32 = WIDTH - 2.0 * studio_ui::space::S4;
 
 /// The popover's panel; the window draws its corners and shadow.
 pub fn view(s: &Cue, c: &Colors) -> El {
-    let mut panel = col().key("cue/popover").w(WIDTH).padding(space::s4()).gap(space::s3()).radius(radius::xl()).fill(c.surface).border(1.0, c.border);
-    panel = match &s.gate {
+    let panel = col().key("cue/popover").w(WIDTH).padding(space::s4()).gap(space::s3()).radius(radius::xl()).fill(c.surface).border(1.0, c.border);
+    let screen = match (&s.gate, &s.route) {
+        (Gate::Open, Route::Detail(k)) => s.find(k).map(|m| super::detail::view(s, c, m)),
+        (Gate::Open, Route::Edit(k)) => s.find(k).zip(s.edit.as_ref()).map(|(m, f)| super::edit::view(s, c, m, f)),
+        (Gate::Open, Route::Compose) => s.compose.as_ref().map(|d| super::compose::view(s, c, d)),
+        (_, Route::Permission) => Some(super::permission::view(s, c)),
+        _ => None,
+    };
+    if let Some(screen) = screen {
+        return panel.child(screen);
+    }
+    let panel = match &s.gate {
         Gate::Open => day(s, c, panel),
         gate => panel.child(gated(s, c, gate)),
     };
@@ -35,16 +47,17 @@ fn day(s: &Cue, c: &Colors, mut panel: El) -> El {
     if let Some(live) = day.live_behind_hero() {
         panel = panel.child(group(c, "Now", &[live]));
     }
-    panel = match day.hero() {
-        Some(m) => panel.child(hero(c, m, s.now)),
-        None => panel.child(
+    panel = match (s.moving.as_ref(), day.hero()) {
+        (Some(mv), _) => panel.child(super::moving::hero(s, c, mv)),
+        (None, Some(m)) => panel.child(hero(c, m, s.now)),
+        (None, None) => panel.child(
             col()
                 .gap(space::s0_5())
                 .child(text(if s.meetings.is_empty() && !s.loaded { "Loading your calendar" } else { "No more meetings today" }).font(ty::heading()).color(c.text))
                 .child(text(if s.offline { "Offline. Trying again in a minute." } else { "Enjoy the quiet." }).font(ty::small()).color(c.text_muted)),
         ),
     };
-    panel = panel.child(ribbon(c, &day));
+    panel = panel.child(super::moving::ribbon(s, c, &day));
     let later = day.later_today();
     if !later.is_empty() {
         panel = panel.child(group(c, "Later today", &later));
@@ -67,9 +80,9 @@ fn hero(c: &Colors, m: &Meeting, now: clock::Time) -> El {
         .min_w(0.0)
         .gap(space::s0_5())
         .child(text(flow::relative(m, now)).font(ty::small_strong()).color(c.caret))
-        .child(text(m.title.clone()).font(ty::heading()).color(c.text).max_lines(2).cursor(Cursor::Pointer).on_press_tx({
+        .child(text(m.title.clone()).font(ty::heading()).color(c.text).max_lines(2).cursor(Cursor::Pointer).on_press({
             let key = key.clone();
-            move |s: &mut Cue, tx: &mut Tx| s.open_meeting(&key, tx)
+            move |s: &mut Cue| s.open_detail(&key)
         }))
         .child(when);
     if let Some(room) = &m.room {
@@ -82,28 +95,8 @@ fn hero(c: &Colors, m: &Meeting, now: clock::Time) -> El {
     head
 }
 
-fn meta(c: &Colors, i: &'static rune::Icon, label: &str) -> El {
+pub fn meta(c: &Colors, i: &'static rune::Icon, label: &str) -> El {
     row().gap(space::s1()).center_y().child(icons::balanced(i, 12.0, c.text_muted)).child(text(label.to_owned()).font(ty::small()).color(c.text_muted).single_line())
-}
-
-/// Today from 8 to 19 (wider when the day is), as one lane, with now marked.
-fn ribbon(c: &Colors, day: &Day) -> El {
-    let today = day.today();
-    let from = today.iter().map(|m| clock::hours(m.start).floor()).fold(8.0_f32, f32::min);
-    let to = today.iter().map(|m| if clock::same_day(m.start, m.end) { clock::hours(m.end).ceil() } else { 24.0 }).fold(19.0_f32, f32::max);
-    let blocks = today
-        .iter()
-        .map(|m| {
-            let end = if clock::same_day(m.start, m.end) { clock::hours(m.end) } else { 24.0 };
-            Block::new(clock::hours(m.start), end, hue(c, m))
-        })
-        .collect();
-    let mut t = Timeline::new("cue/ribbon", from, to, INNER).lane(Lane::new(blocks));
-    let now = clock::hours(day.now);
-    if (from..=to).contains(&now) {
-        t = t.now(now);
-    }
-    t.build(c)
 }
 
 fn group(c: &Colors, name: &str, meetings: &[&Meeting]) -> El {
@@ -129,7 +122,7 @@ fn group(c: &Colors, name: &str, meetings: &[&Meeting]) -> El {
                 .gap(space::s3())
                 .center_y()
                 .cursor(Cursor::Pointer)
-                .on_press_tx(move |s: &mut Cue, tx: &mut Tx| s.open_meeting(&open, tx))
+                .on_press(move |s: &mut Cue| s.open_detail(&open))
                 .child(el().size(3.0, 14.0).radius(1.5).fill(hue(c, m)))
                 .child(text(clock::time(m.start)).font(ty::small()).color(c.text_muted).w(64.0))
                 .child(text(m.title.clone()).font(ty::body()).color(c.text).grow(1.0).min_w(0.0).single_line().truncate())
@@ -141,7 +134,11 @@ fn group(c: &Colors, name: &str, meetings: &[&Meeting]) -> El {
 
 fn footer(s: &Cue, c: &Colors) -> El {
     let mut f = row().w_full().center_y();
-    if s.gate == Gate::Open {
+    let calendar_label = if s.source == Source::Google { "Open Google Calendar" } else { "Open Calendar" };
+    if s.gate == Gate::Open && !s.can_create() {
+        f = f.child(super::link_row(c, "cue/open-calendar", &icons::CALENDAR, "Open Calendar").on_press_tx(|s: &mut Cue, tx: &mut Tx| s.open_calendar(tx)));
+    }
+    if s.gate == Gate::Open && s.can_create() {
         f = f.child(
             row()
                 .key("cue/new")
@@ -159,7 +156,7 @@ fn footer(s: &Cue, c: &Colors) -> El {
     f.child(el().grow(1.0)).child(
         row()
             .gap(space::s3())
-            .child(tool(c, "cue/calendar", if s.source == Source::Google { "Open Google Calendar" } else { "Open Calendar" }, &icons::CALENDAR).on_press_tx(|s: &mut Cue, tx: &mut Tx| s.open_calendar(tx)))
+            .child(if s.gate == Gate::Open && !s.can_create() { el() } else { tool(c, "cue/calendar", calendar_label, &icons::CALENDAR).on_press_tx(|s: &mut Cue, tx: &mut Tx| s.open_calendar(tx)) })
             .child(tool(c, "cue/gear", "Settings", &icons::SETTINGS).on_press_tx(|s: &mut Cue, tx: &mut Tx| s.gear(tx))),
     )
 }

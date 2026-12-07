@@ -13,11 +13,12 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{Bool, ProtocolObject};
 use objc2_core_graphics::CGColor;
-use objc2_event_kit::{EKAuthorizationStatus, EKEntityType, EKEvent, EKEventStatus, EKEventStore, EKEventStoreChangedNotification, EKParticipantStatus};
+use objc2_event_kit::{EKAuthorizationStatus, EKEntityType, EKEvent, EKEventStatus, EKEventStore, EKEventStoreChangedNotification, EKParticipantRole, EKParticipantStatus, EKParticipantType};
 use objc2_foundation::{NSDate, NSError, NSNotification, NSNotificationCenter, NSObjectProtocol};
 
 use crate::clock::Time;
 use crate::meeting::{self, Known, Meeting};
+use crate::people::Person;
 
 /// Whether Cue may read the calendars.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,17 +111,41 @@ fn meeting(e: &EKEvent) -> Option<Meeting> {
         let rgb = calendar.as_ref().and_then(|c| c.CGColor()).and_then(|c| rgb(&c));
         let link = meeting::detect(&[url.as_deref(), location.as_deref(), notes.as_deref()]).map(|l| l.reading(&[location.as_deref(), notes.as_deref()], Known::default()));
         let title = e.title().to_string();
-        Some(Meeting {
-            id: e.calendarItemIdentifier().to_string(),
-            title: if title.is_empty() { "Untitled".into() } else { title },
-            start,
-            end,
-            category: meeting::category_for(rgb, &calendar_name),
-            calendar_name,
-            link,
-            web_url: None,
-            room: meeting::place(location.as_deref()),
-        })
+        let mut m = Meeting::new(e.calendarItemIdentifier().to_string(), if title.is_empty() { "Untitled".to_owned() } else { title }, start, end, meeting::category_for(rgb, &calendar_name), calendar_name);
+        m.link = link;
+        m.room = meeting::place(location.as_deref());
+        m.people = people(e);
+        m.notes = notes.filter(|n| !n.trim().is_empty());
+        Some(m)
+    }
+}
+
+/// Everyone else invited, people and groups (not rooms), as macOS Calendar lists them.
+unsafe fn people(e: &EKEvent) -> Vec<Person> {
+    unsafe {
+        let organizer = e.organizer().and_then(|o| o.URL().absoluteString()).map(|s| s.to_string());
+        let Some(all) = e.attendees() else { return Vec::new() };
+        all.iter()
+            .filter(|a| !a.isCurrentUser() && matches!(a.participantType(), EKParticipantType::Person | EKParticipantType::Group))
+            .map(|a| {
+                let url = a.URL().absoluteString().map(|s| s.to_string()).unwrap_or_default();
+                let status = match a.participantStatus() {
+                    EKParticipantStatus::Accepted => "accepted",
+                    EKParticipantStatus::Tentative => "tentative",
+                    EKParticipantStatus::Declined => "declined",
+                    _ => "needsAction",
+                };
+                Person {
+                    email: url.trim_start_matches("mailto:").to_owned(),
+                    name: a.name().map(|n| n.to_string()),
+                    status: Some(status.to_owned()),
+                    organizer: organizer.as_deref() == Some(url.as_str()),
+                    optional: a.participantRole() == EKParticipantRole::Optional,
+                    is_group: a.participantType() == EKParticipantType::Group,
+                    ..Person::default()
+                }
+            })
+            .collect()
     }
 }
 

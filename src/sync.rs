@@ -27,18 +27,20 @@ const POPOVER_STALE: Duration = Duration::from_secs(60);
 
 /// The Google sign-in, shared with the reading threads.
 #[derive(Default)]
-struct Session {
+pub(crate) struct Session {
     client: Option<Client>,
     account: Option<Account>,
     /// The access token and when it stops working.
     token: Option<(String, Instant)>,
+    /// The scopes Google last said the sign-in has, for the UI thread to pick up.
+    scope: Option<String>,
 }
 
 #[derive(Default)]
 pub struct Sync {
-    session: Arc<Mutex<Session>>,
+    pub(crate) session: Arc<Mutex<Session>>,
     fetching: bool,
-    fetched_at: Option<Instant>,
+    pub(crate) fetched_at: Option<Instant>,
     retry_at: Option<Instant>,
     /// The day last read, to read again after midnight.
     day: Option<chrono::NaiveDate>,
@@ -47,7 +49,8 @@ pub struct Sync {
     cancel: Option<Arc<AtomicBool>>,
 }
 
-type Read = Result<Vec<Meeting>, GoogleError>;
+/// A read's meetings, and from Google every calendar too.
+type Read = Result<(Vec<Meeting>, Option<Vec<google::Calendar>>), GoogleError>;
 
 impl Cue {
     /// Starts reading the chosen source.
@@ -157,7 +160,7 @@ impl Cue {
         match self.source {
             Source::Macos => {
                 let (from, to) = google::window(clock::now());
-                let read = Ok(eventkit::meetings(from, to));
+                let read = Ok((eventkit::meetings(from, to), None));
                 self.landed(generation, read);
             }
             Source::Google => {
@@ -182,13 +185,20 @@ impl Cue {
         }
         self.sync.fetched_at = Some(Instant::now());
         self.sync.retry_at = None;
+        let scope = lock(&self.sync.session).scope.take();
+        if let Some(scope) = scope {
+            self.granted(&scope);
+        }
         match read {
-            Ok(meetings) => {
+            Ok((meetings, calendars)) => {
                 self.meetings = meetings;
                 self.loaded = true;
                 self.offline = false;
                 self.sync.day = Some(clock::now().date_naive());
                 self.gate = Gate::Open;
+                if let Some(calendars) = calendars {
+                    self.read_more(calendars);
+                }
             }
             Err(GoogleError::Expired) => {
                 self.account = None;
@@ -245,6 +255,9 @@ impl Cue {
                 session.account = Some(account);
                 session.token = Some((tokens.access, Instant::now() + Duration::from_secs(tokens.expires_in.saturating_sub(60))));
                 drop(session);
+                if let Some(scope) = &tokens.scope {
+                    self.granted(scope);
+                }
                 self.gate = Gate::Open;
                 self.sync.generation += 1;
                 self.fetch();
@@ -279,6 +292,8 @@ impl Cue {
         self.meetings.clear();
         self.loaded = false;
         self.gate = Gate::Google;
+        self.forget_store();
+        self.route = crate::app::Route::Main;
         self.settle(tx);
     }
 
@@ -299,15 +314,24 @@ impl Cue {
 /// A valid access token (refreshed when it's near its end), then every shown calendar's
 /// meetings. A token Google turns down mid-read is refreshed once and the read tried again.
 fn read_google(session: &Mutex<Session>) -> Read {
-    let token = token(session, false)?;
-    match google::fetch(&token, clock::now()) {
-        Err(GoogleError::Expired) => google::fetch(&token_again(session)?, clock::now()),
+    let read = with_token_value(session, |token| google::fetch(token, clock::now()))?;
+    Ok((read.meetings, Some(read.calendars)))
+}
+
+/// Runs `op` with a valid access token; a token Google turns down is refreshed once and `op`
+/// tried again.
+pub(crate) fn with_token_value<T>(session: &Mutex<Session>, op: impl Fn(&str) -> Result<T, GoogleError>) -> Result<T, GoogleError> {
+    match op(&token(session, false)?) {
+        Err(GoogleError::Expired) => op(&token(session, true)?),
         other => other,
     }
 }
 
-fn token_again(session: &Mutex<Session>) -> Result<String, GoogleError> {
-    token(session, true)
+/// Runs a write once with a valid access token. Unlike a read it isn't retried, so a write that
+/// reached Google can't land twice.
+pub(crate) fn with_token(session: &Mutex<Session>, op: impl FnOnce(&str) -> Result<(), GoogleError>) -> Result<(), GoogleError> {
+    let token = token(session, false)?;
+    op(&token)
 }
 
 fn token(session: &Mutex<Session>, fresh: bool) -> Result<String, GoogleError> {
@@ -324,6 +348,9 @@ fn token(session: &Mutex<Session>, fresh: bool) -> Result<String, GoogleError> {
     let tokens = auth::refresh(&client, &account)?;
     let mut s = lock(session);
     s.token = Some((tokens.access.clone(), Instant::now() + Duration::from_secs(tokens.expires_in.saturating_sub(60))));
+    if tokens.scope.is_some() {
+        s.scope = tokens.scope;
+    }
     Ok(tokens.access)
 }
 

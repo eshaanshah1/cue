@@ -44,6 +44,24 @@ impl Settings {
     pub fn set_alerts(&mut self, on: bool) {
         let _ = self.prefs.set("alertsEnabled", &on);
     }
+
+    /// The scopes the Google sign-in was granted, as Google last said.
+    pub fn scopes(&self) -> String {
+        self.prefs.get("googleScopes").unwrap_or_default()
+    }
+
+    pub fn set_scopes(&mut self, scopes: &str) {
+        let _ = if scopes.is_empty() { self.prefs.remove("googleScopes") } else { self.prefs.set("googleScopes", &scopes) };
+    }
+
+    /// Whether Cue has asked an older sign-in for everything once already.
+    pub fn asked_for_access(&self) -> bool {
+        self.prefs.get("askedForAccess.groups").unwrap_or(false)
+    }
+
+    pub fn set_asked_for_access(&mut self) {
+        let _ = self.prefs.set("askedForAccess.groups", &true);
+    }
 }
 
 /// Whether Cue opens at login. Only a bundled `.app` can register (`scripts/bundle.sh`); a bare
