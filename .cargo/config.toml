@@ -2,7 +2,7 @@
 [build]
 rustc-wrapper = "sccache"
 
-# Rune and studio-ui will come from the private Studio repo (eshaanshah1/studio) at a pinned rev,
-# which cargo can only fetch through git (and its credentials).
+# Rune and studio-ui come from the Studio repo (eshaanshah1/studio) at a pinned rev, fetched
+# through git.
 [net]
 git-fetch-with-cli = true

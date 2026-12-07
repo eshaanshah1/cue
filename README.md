@@ -6,7 +6,7 @@ Cue is written in Rust on [Rune](https://github.com/eshaanshah1/studio/tree/main
 
 ## Build and run
 
-Cue builds against a Studio checkout beside it (`../ui`, for `rune` and `studio-ui`) until those deps move to a pinned git revision of github.com/eshaanshah1/studio (see `Cargo.toml`).
+Rune and `studio-ui` come from github.com/eshaanshah1/studio at a pinned revision (see `Cargo.toml`). To build against a local Studio checkout instead, point them (and the `[patch.crates-io]` entries) at it by path.
 
 ```sh
 scripts/bundle.sh             # → build/Cue.app (release, ad-hoc signed, LSUIElement)

@@ -11,11 +11,8 @@ name = "Cue"
 path = "src/main.rs"
 
 [dependencies]
-# Phase 1 of the port builds against a local Studio checkout, for studio-ui's newest work (the
-# Timeline, the category colours). These switch to a pinned git rev of
-# github.com/eshaanshah1/studio (as Transfer's do) once Studio's next PR merges.
-rune = { path = "../ui/rune/crates/rune" }
-studio-ui = { path = "../ui/crates/ui" }
+rune = { git = "https://github.com/eshaanshah1/studio", rev = "b93c11a426dac5c6df8013baebaaf5d9f77c5740" }
+studio-ui = { git = "https://github.com/eshaanshah1/studio", rev = "b93c11a426dac5c6df8013baebaaf5d9f77c5740" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
@@ -38,18 +35,19 @@ block2 = "0.6"
 # debug builds always have and release builds only with this.
 snapshot = ["rune/tooling"]
 
-# Cargo does not inherit Rune's patches from another workspace, so they sit here too, as paths
-# into the same Studio checkout (switching to its pinned rev with the dependencies above).
+# Rune and studio-ui come from the Studio repo (eshaanshah1/studio), all at one rev. Cargo does
+# not inherit Rune's patches from another workspace, so they sit here too, at that same rev,
+# so everything resolves to one Rune.
 [patch.crates-io]
-winit = { path = "../ui/rune/vendor/winit" }
-sctk-adwaita = { path = "../ui/rune/vendor/sctk-adwaita" }
-parley_engine = { path = "../ui/rune/vendor/parley_engine" }
-wgpu-hal = { path = "../ui/rune/vendor/wgpu-hal" }
-naga = { path = "../ui/rune/vendor/naga" }
-accesskit_windows = { path = "../ui/rune/vendor/accesskit_windows" }
-accesskit_macos = { path = "../ui/rune/vendor/accesskit_macos" }
-accesskit_atspi_common = { path = "../ui/rune/vendor/accesskit_atspi_common" }
-accesskit_unix = { path = "../ui/rune/vendor/accesskit_unix" }
+winit = { git = "https://github.com/eshaanshah1/studio", rev = "b93c11a426dac5c6df8013baebaaf5d9f77c5740" }
+sctk-adwaita = { git = "https://github.com/eshaanshah1/studio", rev = "b93c11a426dac5c6df8013baebaaf5d9f77c5740" }
+parley_engine = { git = "https://github.com/eshaanshah1/studio", rev = "b93c11a426dac5c6df8013baebaaf5d9f77c5740" }
+wgpu-hal = { git = "https://github.com/eshaanshah1/studio", rev = "b93c11a426dac5c6df8013baebaaf5d9f77c5740" }
+naga = { git = "https://github.com/eshaanshah1/studio", rev = "b93c11a426dac5c6df8013baebaaf5d9f77c5740" }
+accesskit_windows = { git = "https://github.com/eshaanshah1/studio", rev = "b93c11a426dac5c6df8013baebaaf5d9f77c5740" }
+accesskit_macos = { git = "https://github.com/eshaanshah1/studio", rev = "b93c11a426dac5c6df8013baebaaf5d9f77c5740" }
+accesskit_atspi_common = { git = "https://github.com/eshaanshah1/studio", rev = "b93c11a426dac5c6df8013baebaaf5d9f77c5740" }
+accesskit_unix = { git = "https://github.com/eshaanshah1/studio", rev = "b93c11a426dac5c6df8013baebaaf5d9f77c5740" }
 
 [profile.dev.package."*"]
 opt-level = 2
