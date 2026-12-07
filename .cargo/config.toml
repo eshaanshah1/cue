@@ -1,0 +1,8 @@
+# Caches compiled crates across checkouts and worktrees (brew install sccache).
+[build]
+rustc-wrapper = "sccache"
+
+# Rune and studio-ui will come from the private Studio repo (eshaanshah1/studio) at a pinned rev,
+# which cargo can only fetch through git (and its credentials).
+[net]
+git-fetch-with-cli = true

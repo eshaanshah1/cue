@@ -1,0 +1,54 @@
+[package]
+name = "cue"
+description = "A menu-bar calendar for macOS: your next meeting, its call in one click, and a reminder you can't miss."
+edition = "2024"
+license = "MIT"
+version = "0.2.0"
+publish = false
+
+[[bin]]
+name = "Cue"
+path = "src/main.rs"
+
+[dependencies]
+# Phase 1 of the port builds against a local Studio checkout, for studio-ui's newest work (the
+# Timeline, the category colours). These switch to a pinned git rev of
+# github.com/eshaanshah1/studio (as Transfer's do) once Studio's next PR merges.
+rune = { path = "../ui/rune/crates/rune" }
+studio-ui = { path = "../ui/crates/ui" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+sha2 = "0.10"
+base64 = "0.22"
+getrandom = "0.3"
+regex-lite = "0.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSDate", "NSString", "NSURL", "NSError", "NSNotification", "NSOperation", "NSPredicate", "block2"] }
+objc2-event-kit = { version = "0.3", default-features = false, features = ["std", "EKEventStore", "EKEvent", "EKCalendarItem", "EKObject", "EKCalendar", "EKParticipant", "EKTypes", "block2", "objc2-core-graphics"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColor", "CGColorSpace"] }
+block2 = "0.6"
+
+[features]
+# `--snapshot` in release builds: it renders through Rune's headless tooling (`--snap`), which
+# debug builds always have and release builds only with this.
+snapshot = ["rune/tooling"]
+
+# Cargo does not inherit Rune's patches from another workspace, so they sit here too, as paths
+# into the same Studio checkout (switching to its pinned rev with the dependencies above).
+[patch.crates-io]
+winit = { path = "../ui/rune/vendor/winit" }
+sctk-adwaita = { path = "../ui/rune/vendor/sctk-adwaita" }
+parley_engine = { path = "../ui/rune/vendor/parley_engine" }
+wgpu-hal = { path = "../ui/rune/vendor/wgpu-hal" }
+naga = { path = "../ui/rune/vendor/naga" }
+accesskit_windows = { path = "../ui/rune/vendor/accesskit_windows" }
+accesskit_macos = { path = "../ui/rune/vendor/accesskit_macos" }
+accesskit_atspi_common = { path = "../ui/rune/vendor/accesskit_atspi_common" }
+accesskit_unix = { path = "../ui/rune/vendor/accesskit_unix" }
+
+[profile.dev.package."*"]
+opt-level = 2
