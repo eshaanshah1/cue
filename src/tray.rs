@@ -1,6 +1,6 @@
 //! The menu-bar item. Its pill is drawn with Rune (the same `El` the Studio page shows) into an
-//! image once per change: a template image macOS tints for the menu bar, or, when it takes the
-//! accent, in the accent's own colours. With nothing more today it's just the calendar mark.
+//! image once per change, in its own colours (slate, hot or white). With nothing more today it's
+//! just the calendar mark, as a template macOS tints for the menu bar.
 //!
 //! A click opens the popover; while a call is due a click joins it, and a right-click (or
 //! Ctrl-click) still opens the popover.
@@ -91,22 +91,17 @@ pub fn rect() -> Option<[i32; 4]> {
 /// The pill as menu-bar pixels.
 fn image(p: &Pill) -> Option<TrayIcon> {
     let (w, h, rgba) = render(p)?;
-    Some(TrayIcon::rgba(w, h, rgba).point_size(w as f32 / SCALE, h as f32 / SCALE).template(!p.live))
+    Some(TrayIcon::rgba(w, h, rgba).point_size(w as f32 / SCALE, h as f32 / SCALE))
 }
 
-/// What the pill is drawn in: the live pill in the accent's colours, the others as a template
-/// (black ink; the `selected` fill and `text_muted` lead as faint and muted black, since a
-/// template carries only alpha).
+/// What the pill is drawn in: its tone's colours, the dark appearance's, as the menu bar sits on
+/// the wallpaper.
 type Ink = (Pill, Color, Color, Color);
 
 /// Draws the pill with a one-off headless runtime and reads its pixels back.
 pub fn render(p: &Pill) -> Option<(u32, u32, Vec<u8>)> {
-    let ink: Ink = if p.live {
-        let c = Colors::new(true);
-        (p.clone(), c.accent, c.on_accent, c.on_accent)
-    } else {
-        (p.clone(), Color::BLACK.alpha(0.12), Color::BLACK, Color::BLACK.alpha(0.6))
-    };
+    let (fill, ink) = bar::colors(&Colors::new(true), p.tone);
+    let ink: Ink = (p.clone(), fill, ink, ink);
     let mut rt = Runtime::new(ink, |s: &Ink, _| row().child(bar::drawn(&s.0, s.1, s.2, s.3)), (600.0, bar::HEIGHT), Env::new(true, SCALE));
     for font in studio_ui::text::FONTS {
         rt.add_font(*font);
